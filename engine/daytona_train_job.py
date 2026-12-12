@@ -16,7 +16,7 @@ Upgraded to the H200-proven **Cond D+ Anti-Copy 1-to-1 Faithful Voice Translator
      (`batch_size=96`): View 1 `ai_divergent` + View 2 `telegraphic_lossless`.
   6. POST signed webhook `training` -> run Pure-Base LoRA SFT on the proven 65% `ai_divergent`
      (`build_translate_prompt`) + 35% `telegraphic_lossless` (`build_telegraphic_prompt`) mix
-     (`r=16, alpha=32`, bf16, `lr=1.5e-4`, 2 epochs, `max_seq_len=1152`, `gradient_checkpointing=True`).
+     (`r=32, alpha=64`, bf16, `lr=1.4e-4`, 2 epochs, `max_seq_len=1152`, `gradient_checkpointing=True`).
   7. Package (`adapter_config.json`, `adapter_model.safetensors`, `prosode_meta.json` with
      `"recipe_version": "translator_1to1_d_plus_v1"`) as `adapter.tar.gz` and upload to Cloudflare R2.
   8. POST signed webhook `ready` (or `failed` on exception) with metrics + `sandbox_id`.
