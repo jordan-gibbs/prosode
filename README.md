@@ -15,6 +15,8 @@
 
 # Prosode
 
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-jordan-gibbs-prosode-d7259e3d/badge.svg)](https://www.tensorblock.co/mcp/servers/github-jordan-gibbs-prosode-d7259e3d)
+
 Prosode trains private voice LoRA adapters on pure pre-RLHF `Qwen/Qwen3.5-9B-Base` weights from 20 to 200 real writing samples in roughly 3 minutes on an H100 or H200. It pairs each adapter with inference-time NLI semantic fact reranking via `cross-encoder/nli-deberta-v3-small` and exposes the model over MCP.
 
 Your coding agent supplies the exact technical facts, ticket numbers, and URLs but phrases them in generic, forgettable language. Prosode translates that draft 1-to-1 into your writing voice with zero invented numbers or claims.
