@@ -10,7 +10,7 @@ Use this skill whenever the user wants you to draft or reply to human-facing mes
 ## Prosode V2 Two-Layer Architecture
 
 Every Prosode V2 model pairs two complementary layers:
-1. **Pure-User Pre-RLHF LoRA (`prosode_v2_pure_user`, Cadence Layer):** Trains on **100% pure-user samples (0% `cc_news`/`c4` news dilution)** + 30% shuffled bullet-order synthesis + adaptive step budget on `Qwen/Qwen3.5-9B-Base` (~45-60s GPU training; +0.86 blind voice authenticity, +0.80 structure, and 4x fewer slop tells vs. news-mixed V1).
+1. **Pure-User Pre-RLHF LoRA (`prosode_v2_pure_user`, Cadence Layer):** Trains on **100% pure-user samples (zero generic default-tone dilution)** + 30% shuffled bullet-order synthesis + adaptive step budget on `Qwen/Qwen3.5-9B-Base` (~45-60s GPU training; +0.86 blind voice authenticity, +0.80 structure, and 4x fewer slop tells vs. V1).
 2. **Cloud Voice Playbook (Structure Layer):** Auto-distilled post anatomy, bullet-prep rules, verbatim structural exemplars, and persistent `custom_rules` (`get_voice_playbook`, `update_voice_playbook`, `GET`/`PATCH /v1/voices/:id/playbook`) that survive Generation-2+ retrains across Claude, Codex, Cursor, Gemini CLI, and API scripts.
 
 ## Step 0: Choose Hosted Cloud vs. Local GPU (Ask Once)

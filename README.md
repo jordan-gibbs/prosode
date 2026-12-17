@@ -17,7 +17,7 @@
 
 # Prosode
 
-We built Prosode V2, a two-layer writing-style system that pairs a **100% pure-user pre-RLHF LoRA** (`prosode_v2_pure_user` on `Qwen/Qwen3.5-9B-Base`, **0% `cc_news`/`c4` news dilution**, trained in ~45-60s on an H100 or H200) with an auto-distilled **Cloud Voice Playbook** (post anatomy, verbatim structural exemplars, and persistent custom rules).
+We built Prosode V2, a two-layer writing-style system that pairs a **100% pure-user pre-RLHF LoRA** (`prosode_v2_pure_user` on `Qwen/Qwen3.5-9B-Base`, **zero generic default-tone dilution**, trained in ~45-60s on an H100 or H200) with an auto-distilled **Cloud Voice Playbook** (post anatomy, verbatim structural exemplars, and persistent custom rules).
 
 It pairs each adapter with inference-time NLI semantic fact reranking (`cross-encoder/nli-deberta-v3-small` for English; `MoritzLaurer/mDeBERTa-v3-base-mnli-xnli` for multilingual) and exposes the model over MCP (`https://prosode.dev/v1/mcp`) and REST. Your coding agent loads the Voice Playbook, supplies choppy factual notes (with exact numbers, ticket IDs, and URLs), and Prosode renders the final prose in your real writing style with zero invented claims.
 
@@ -58,12 +58,12 @@ Point Claude Code, Cursor, Codex, Gemini CLI, or Antigravity at the repository a
 </p>
 
 1. **Zero-Orphan Cleanroom ([`engine/cleanroom.py`](./engine/cleanroom.py)):** Filters 20 to 200 single-format samples, dropping email signatures, quoted threads, newsletter CTAs, AI pastes, and broken media references while preserving inline factual URLs and bypassing cleanroom length filters for user-approved `voice_edits`.
-2. **100% Pure-User Pre-RLHF Training + Auto-Distilled Playbook ([`engine/daytona_train_job.py`](./engine/daytona_train_job.py)):** Extracts lossless 5 to 14 word choppy fact bullets, adds a **30% shuffled bullet-order view** so the model does not overfit input ordering, and trains a **100% pure-user LoRA** (`prosode_v2_pure_user`, **0% `cc_news`/`c4` wire-news dilution**) with an adaptive step budget on pure pre-RLHF `Qwen/Qwen3.5-9B-Base` (~45-60s GPU training, 3.7x faster than news-mixed V1). In the same Stage 1 pass, Prosode auto-distills a **Cloud Voice Playbook** (post anatomy, bullet-prep rules, verbatim exemplars, and persistent `custom_rules` accessible via `get_voice_playbook`, `update_voice_playbook`, and `GET`/`PATCH /v1/voices/:id/playbook`) that survives Generation-2+ retrains.
+2. **100% Pure-User Pre-RLHF Training + Auto-Distilled Playbook ([`engine/daytona_train_job.py`](./engine/daytona_train_job.py)):** Extracts lossless 5 to 14 word choppy fact bullets, adds a **30% shuffled bullet-order view** so the model does not overfit input ordering, and trains a **100% pure-user LoRA** (`prosode_v2_pure_user`, **zero generic default-tone dilution**) with an adaptive step budget on pure pre-RLHF `Qwen/Qwen3.5-9B-Base` (~45-60s GPU training, 3.7x faster than V1). In the same Stage 1 pass, Prosode auto-distills a **Cloud Voice Playbook** (post anatomy, bullet-prep rules, verbatim exemplars, and persistent `custom_rules` accessible via `get_voice_playbook`, `update_voice_playbook`, and `GET`/`PATCH /v1/voices/:id/playbook`) that survives Generation-2+ retrains.
 3. **Multi-LoRA + NLI Inference & Zero-AI-Rewrite Revisions ([`engine/daytona_infer_server.py`](./engine/daytona_infer_server.py)):** Samples `K=6` candidates through vLLM or PEFT (~2-5s warm GPU pass) and scores them with `DeBERTa-v3` / `mDeBERTa` NLI + exact anchor and polarity checks. Edits go through `/revise` using instant edge `atomic` patches, `delete_sentences`, or targeted `reroll_span` regeneration from positive `replacement_facts` so no RLHF chat model ever rewrites the final text.
 
-### Prosode V2 Verified H200 Bakeoff (vs. News-Mixed V1)
+### Prosode V2 Verified H200 Bakeoff (vs. V1)
 
-In our blind multi-detector H200 bakeoff comparing V2 Pure-User 9B + Cloud Voice Playbook against V1 News-Mixed 9B across unseen 2026 prompts:
+In our blind multi-detector H200 bakeoff comparing V2 Pure-User 9B + Cloud Voice Playbook against V1 9B across unseen 2026 prompts:
 - **Blind Voice Authenticity:** `5.95 -> 6.81` (**+0.86**)
 - **Blind Structure:** `5.75 -> 6.55` (**+0.80**)
 - **Blind Overall:** `6.81 -> 7.41` (**+0.60**)

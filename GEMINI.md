@@ -2,7 +2,7 @@
 
 This extension connects Gemini CLI to **Prosode V2** (`https://prosode.dev/v1/mcp`) over Streamable HTTP MCP with Browser OAuth 2.1 (no manual API key required; first custom writing-style model + `$1` starter drafting credits are free).
 
-Prosode V2 pairs two cloud layers per model: (1) a **100% pure-user pre-RLHF LoRA** (`prosode_v2_pure_user`, 0% `cc_news`/`c4` news dilution, ~45-60s GPU training) for cadence, and (2) a **Cloud Voice Playbook** (`get_voice_playbook`, `update_voice_playbook`) storing auto-distilled post anatomy, verbatim exemplars, and persistent `custom_rules` that survive Gen-2+ retrains.
+Prosode V2 pairs two cloud layers per model: (1) a **100% pure-user pre-RLHF LoRA** (`prosode_v2_pure_user`, zero generic default-tone dilution, ~45-60s GPU training) for cadence, and (2) a **Cloud Voice Playbook** (`get_voice_playbook`, `update_voice_playbook`) storing auto-distilled post anatomy, verbatim exemplars, and persistent `custom_rules` that survive Gen-2+ retrains.
 
 ## How to use Prosode V2 tools
 

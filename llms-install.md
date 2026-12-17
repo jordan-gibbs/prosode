@@ -2,7 +2,7 @@
 
 Prosode V2 is a remote Streamable HTTP MCP server at `https://prosode.dev/v1/mcp` supporting Browser OAuth 2.1 (PKCE) with Dynamic Client Registration. No manual API key is required (first custom writing-style model and `$1` in starter drafting credits are free).
 
-Each voice pairs a **100% pure-user pre-RLHF LoRA** (0% `cc_news`/`c4` news dilution, ~45-60s GPU training) with a **Cloud Voice Playbook** (`get_voice_playbook`, `update_voice_playbook`, `GET`/`PATCH /v1/voices/:id/playbook`) that survives Gen-2+ retrains.
+Each voice pairs a **100% pure-user pre-RLHF LoRA** (zero generic default-tone dilution, ~45-60s GPU training) with a **Cloud Voice Playbook** (`get_voice_playbook`, `update_voice_playbook`, `GET`/`PATCH /v1/voices/:id/playbook`) that survives Gen-2+ retrains.
 
 ## Cline MCP Configuration
 

@@ -1,6 +1,6 @@
 # Prosode V2 Plugin for Claude
 
-With Prosode V2, you can connect Claude to your private two-layer writing-style model: a **100% pure-user pre-RLHF LoRA** (0% `cc_news`/`c4` news dilution, ~45-60s GPU training) paired with a **Cloud Voice Playbook** (auto-distilled post anatomy, verbatim exemplars, and persistent custom rules) across channels like personal emails, Slack replies, PR reviews, newsletters, X replies, X posts, and essays.
+With Prosode V2, you can connect Claude to your private two-layer writing-style model: a **100% pure-user pre-RLHF LoRA** (zero generic default-tone dilution, ~45-60s GPU training) paired with a **Cloud Voice Playbook** (auto-distilled post anatomy, verbatim exemplars, and persistent custom rules) across channels like personal emails, Slack replies, PR reviews, newsletters, X replies, X posts, and essays.
 
 ## What this plugin includes
 

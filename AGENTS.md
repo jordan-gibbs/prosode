@@ -1,7 +1,7 @@
 # AGENTS.md - Prosode V2 Repository Guide for Autonomous Coding Agents
 
 This repository contains the complete MIT-licensed **Prosode V2** writing-style LoRA stack:
-- `engine/`: Pure-user pre-RLHF `Qwen/Qwen3.5-9B-Base` LoRA training with 0% `cc_news`/`c4` news dilution, 30% shuffled bullet-order synthesis, adaptive step budget, and GPU Voice Playbook distillation (`daytona_train_job.py`), Zero-Orphan Cleanroom + `prosode_v2_pure_user` prompt/candidate guards (`cleanroom.py`), multi-LoRA vLLM/PEFT + NLI (`DeBERTa-v3` / `mDeBERTa`) reranking server (`daytona_infer_server.py`), local CLI (`prosode_cli.py`), and CPU unit test suites (`test_backend.py`, `test_v2_engine_local.py`).
+- `engine/`: Pure-user pre-RLHF `Qwen/Qwen3.5-9B-Base` LoRA training with zero generic default-tone dilution, 30% shuffled bullet-order synthesis, adaptive step budget, and GPU Voice Playbook distillation (`daytona_train_job.py`), Zero-Orphan Cleanroom + `prosode_v2_pure_user` prompt/candidate guards (`cleanroom.py`), multi-LoRA vLLM/PEFT + NLI (`DeBERTa-v3` / `mDeBERTa`) reranking server (`daytona_infer_server.py`), local CLI (`prosode_cli.py`), and CPU unit test suites (`test_backend.py`, `test_v2_engine_local.py`).
 - `mcp/`: Zero-dependency stdio MCP bridge (`local_mcp_server.py`) with local Voice Playbook lookup + ready-made configs for Hosted Prosode Cloud (`https://prosode.dev/v1/mcp`).
 - `server/`: Full Cloudflare Worker control plane + D1 SQLite migrations + R2 adapter storage + OAuth 2.1 Streamable HTTP MCP server + `/app` Studio UI.
 - `benchmarks/`: Verified multi-detector evaluation results and the verbatim 274-word Pangram 4.1 essay (`clear_essay_pangram_4_1.txt`).
@@ -30,7 +30,7 @@ Read [`SKILL.md`](./SKILL.md) before taking action.
 ## Engineering Invariants (Do Not Break)
 
 1. **Pure Pre-RLHF Base Models Only**: Default `Qwen/Qwen3.5-9B-Base` (or `google/gemma-4-E4B`). Never swap to `-Instruct`, `-Chat`, or `-it` weights.
-2. **100% Pure-User Training (`prosode_v2_pure_user`)**: Keep 0% `cc_news`/`c4` news dilution, 30% shuffled bullet-order synthesis, 2x `voice_edit` upsampling (never 4x double-counted), and adaptive step budgeting (~45-60s GPU training).
+2. **100% Pure-User Training (`prosode_v2_pure_user`)**: Keep zero generic default-tone dilution, 30% shuffled bullet-order synthesis, 2x `voice_edit` upsampling (never 4x double-counted), and adaptive step budgeting (~45-60s GPU training).
 3. **5 Universal Pre-RLHF Agent Guardrails**:
    - Pass choppy 5-12 word telegraphic fragments in `notes` (never pre-written full sentences, which cause verbatim echoing).
    - Include an explicit subject (`I`, `you`, `they`, `@handle`, or exact name) on every bullet so POV never flips.

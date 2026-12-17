@@ -13,7 +13,7 @@ claude mcp add --transport http prosode https://prosode.dev/v1/mcp
 Browser OAuth 2.1 will authenticate automatically. Then:
 1. Ask 2-3 quick onboarding questions (channel/purpose, automated vs. manual workflow, recurring structure & taboos).
 2. Gather 30-200 real writing samples for **one single format** (e.g. X replies separate from standalone X posts; Slack messages separate from long essays), preview them in one batch with `preview_cleanroom`, and train with `train_voice(..., interview_context=..., custom_rules=...)`.
-3. Prosode V2 trains a 100% pure-user pre-RLHF LoRA (0% `cc_news`/`c4` news dilution, ~45-60s GPU training) and auto-distills a Cloud Voice Playbook (`get_voice_playbook`, `update_voice_playbook`).
+3. Prosode V2 trains a 100% pure-user pre-RLHF LoRA (zero generic default-tone dilution, ~45-60s GPU training) and auto-distills a Cloud Voice Playbook (`get_voice_playbook`, `update_voice_playbook`).
 
 ## Self-Hosted Local GPU Path (MIT)
 

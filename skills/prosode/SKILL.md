@@ -5,7 +5,7 @@ description: Use when the user asks to write, draft, reply to, or polish human-f
 
 # Prosode V2 Writing-Style Skill
 
-Prosode V2 pairs two layers per model: (1) a **100% pure-user pre-RLHF LoRA** (`prosode_v2_pure_user` on `Qwen/Qwen3.5-9B-Base`, **0% `cc_news`/`c4` news dilution**, 30% shuffled bullet-order synthesis, adaptive step budget, ~45-60s GPU training) and (2) a **Cloud Voice Playbook** (auto-distilled post anatomy, verbatim exemplars, and persistent `custom_rules` that survive Gen-2+ retrains).
+Prosode V2 pairs two layers per model: (1) a **100% pure-user pre-RLHF LoRA** (`prosode_v2_pure_user` on `Qwen/Qwen3.5-9B-Base`, **zero generic default-tone dilution**, 30% shuffled bullet-order synthesis, adaptive step budget, ~45-60s GPU training) and (2) a **Cloud Voice Playbook** (auto-distilled post anatomy, verbatim exemplars, and persistent `custom_rules` that survive Gen-2+ retrains).
 
 ## When to call Prosode
 
