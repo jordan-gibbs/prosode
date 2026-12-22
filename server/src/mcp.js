@@ -44,7 +44,7 @@ export const MCP_SERVER_INSTRUCTIONS = [
   "1. Check workspace state with `get_account_status` and `list_voices` (read-only) to inspect existing voice slugs and readiness.",
   "2. Collect 20-150 clean single-channel writing samples from one register (for example: direct emails, Slack replies, X posts, or essays) and preview them with `preview_cleanroom` before calling `train_voice`.",
   "3. Poll `get_voice_status` every 20-30s until `status === \"ready\"` (~3 minutes).",
-  "4. Call `draft_in_voice` with clear factual bullet points via `notes` (or a complete factual `source_text`) plus optional `glossary` terms and `context` (up to 32k tokens). If a call returns `warming: true`, retry every 15s (up to 150s when cold; ~2-5s warm).",
+  "4. Call `draft_in_voice` with `mode='notes'` (preferred over `mode='translate'` on AI drafts): decompose ideas into 3-6 choppy 5-12 word telegraphic fragments per ~200-word section (`target_words` ~2-3x bullet words), keeping AI contrast templates (`'It's not X, it's Y'`, `'However, ...'`, `'X is all about... Y, meanwhile...'`) out of `notes`, with an explicit subject on every bullet (or pass complete factual `source_text` for 1-to-1 translation) plus optional `glossary` terms and `context` (up to 32k tokens). If a call returns `warming: true`, retry every 15s (up to 150s when cold; ~2-5s warm).",
   "5. Use `revise_in_voice` for targeted atomic token replacements (`mode='atomic'`) or paragraph/span regeneration (`mode='reroll_span'` with positive `replacement_facts`).",
   "6. Log approved or user-edited drafts via `save_voice_edit` and trigger zero-downtime Generation 2+ retraining via `retrain_voice`.",
 ].join("\n");
@@ -198,7 +198,7 @@ export const MCP_TOOLS = [
           type: "array",
           items: { type: "string" },
           description:
-            "Preferred when drafting from scratch: clear, unpolished factual bullet points (plain facts, exact numbers/URLs, explicit who-does-what, no prose polish) so Prosode composes in the target voice's real cadence.",
+            "Preferred over translate on AI drafts: 3-6 choppy 5-12 word telegraphic factual fragments per ~200-word section (target_words ~2-3x bullet words; no full polished sentences or AI contrast templates like \"It's not X, it's Y\"), with an explicit subject on every bullet and exact numbers/URLs.",
         },
         source_text: {
           type: "string",
@@ -697,8 +697,8 @@ export function buildGuideMarkdown() {
     "   - **`mode: \"reroll_full\"`:** Use when adding or removing facts across multiple paragraphs, passing updated `source_text` or `replacement_facts`.",
     "8. **Cloud Edit Flywheel (Generation 2+):** After showing a Prosode draft to the user, if the user edits, approves, or rejects it, call `save_voice_edit` with `original_draft` and the exact final `edited_text` (plus an optional `edit_note`). Each voice includes **1 free Generation-2 polish retrain** (Gen 3+ is $10 flat). Once 5+ edits accumulate, or when the user supplies `additional_samples` or an updated `voice_description`, offer to run `retrain_voice`. The current adapter stays live with zero downtime while the new generation trains, and pending edits receive 2x weight.",
     "",
-    "## Critical Drafting Rule (Pure Voice Renderer + Editorial Denoise)",
-    "- **You do the thinking; Prosode renders the prose.** Prefer passing crisp factual bullets (`notes` or bulleted `source_text`) containing every exact fact, number, dollar figure, date, name, URL, and `@handle` (plus optional `glossary` for unfamiliar terms) to `draft_in_voice`.",
+    "## Critical Drafting Rule (Pure Voice Renderer + Anti-Slop Notes + Editorial Denoise)",
+    "- **You do the thinking; Prosode renders the prose.** Prefer `mode='notes'` over `mode='translate'` on AI drafts: pass **3-6 choppy 5-12 word telegraphic bullets per ~200-word section** (`target_words` ~2-3x bullet word count) containing every exact fact, number, dollar figure, date, name, URL, and `@handle` (plus optional `glossary` for unfamiliar terms). Keep AI rhetorical contrast templates (`'It's not X, it's Y'`, `'However, ...'`, `'X, meanwhile, ...'`) out of your notes so the voice LoRA builds fresh human prose (`copy_4gram < 0.08`) instead of echoing chat-model phrasing.",
     "- **Always inspect before presenting:** Prosode enforces `K=6` deterministic anchor recall, polarity checks, and NLI faithfulness scoring (`faithfulness.issues`, `unsupported_sentences`), but you are the final editor. Fix 1-4 word glitches or delete invented filler in flight with `revise_in_voice(mode='atomic')` (`$0`, `1ms`, detector-safe). If a full sentence or paragraph is off, re-roll ONLY that span with `revise_in_voice(mode='reroll_span')` (~2s warm) using positive `replacement_facts` — never author new sentences with your frontier LLM.",
     "",
     "## Pricing",

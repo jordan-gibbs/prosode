@@ -10,7 +10,7 @@ Prosode V2 pairs two cloud layers per model: (1) a **100% pure-user pre-RLHF LoR
 2. **Train one format per voice:** Ask 2-3 quick onboarding questions (channel, audience, recurring structure & taboos), gather 30-150 clean human-written samples from **one single format** (keep X replies separate from standalone X posts, and Reddit comments separate from long essays; minimum 20 clean samples), inspect them in one batch with `preview_cleanroom`, launch training via `train_voice(..., interview_context=..., custom_rules=...)`, and poll `get_voice_status` until `status === "ready"`.
 3. **Load Playbook & draft with the 5 Pre-RLHF Guardrails:**
    - Call `get_voice_playbook(model=<slug>)` first so your facts follow the author's real post anatomy and custom rules.
-   - Pass **choppy 5-12 word telegraphic fragments** in `notes` (never pre-written full sentences, which cause verbatim echoing), or a complete factual `source_text` for explicit 1-to-1 translation.
+   - Prefer `mode="notes"` over `mode="translate"` on AI drafts: pass **3-6 choppy 5-12 word telegraphic fragments per ~200-word section** (`target_words` ~2-3x bullet words), keeping full polished sentences and AI contrast templates (`"It's not X, it's Y"`, `"However, ..."`, `"X, meanwhile..."`) out of `notes` (pass `source_text` only for explicit 1-to-1 translation).
    - Include an **explicit subject** (`I`, `you`, `they`, `@handle`, or exact name) on every bullet so POV never flips.
    - Define unfamiliar product/brand names or jargon in **`glossary`** (e.g. `{"Pangram": "an AI text detector"}`).
    - Pass **`return_candidates: 2+`** (`4` for non-English) and inspect `faithfulness.issues` / `dropped_bullets` before showing the draft to the user.

@@ -31,7 +31,8 @@ PROTOCOL_VERSION = "2025-11-25"
 INSTRUCTIONS = (
     "Self-hosted Prosode V2 voice LoRA MCP server (Two-Layer Architecture: pure-user pre-RLHF LoRA + distilled Voice Playbook). "
     "Before drafting, call get_voice_playbook to inspect the voice's post anatomy and bullet-prep rules. "
-    "Pass choppy 5-12 word telegraphic fragments in notes (NEVER pre-written polished sentences, which cause verbatim echoing) "
+    "Prefer notes over source_text when rewriting AI drafts: pass 3-6 choppy 5-12 word telegraphic fragments per ~200-word section "
+    "(target_words ~2-3x bullet words; NEVER pre-written polished sentences or AI contrast templates like 'It's not X, it's Y', which cause verbatim echoing) "
     "with an explicit subject (I, you, they, @handle, or exact name) on EVERY bullet so POV never flips, "
     "define unfamiliar product/brand names or jargon in glossary, and pass return_candidates: 2+ (4 for non-English). "
     "Inspect faithfulness.issues and dropped_bullets before showing the user. "
@@ -70,13 +71,13 @@ TOOLS = [
     },
     {
         "name": "draft_in_voice",
-        "description": "Render choppy 5-12 word telegraphic notes (preferred) or translate complete factual source_text 1-to-1 into a local Prosode V2 voice LoRA.",
+        "description": "Render 3-6 choppy 5-12 word telegraphic notes per ~200w section (preferred over translate for AI drafts; target_words ~2-3x bullet words; zero AI contrast templates) or translate complete factual source_text 1-to-1 into a local Prosode V2 voice LoRA.",
         "inputSchema": {
             "type": "object",
             "required": ["voice"],
             "properties": {
                 "voice": {"type": "string", "description": "Adapter folder name inside PROSODE_ADAPTERS_DIR or absolute path."},
-                "notes": {"type": "string", "description": "Choppy 5-12 word telegraphic fact bullets with explicit subjects on every bullet (preferred)."},
+                "notes": {"type": "string", "description": "3-6 choppy 5-12 word telegraphic fact bullets per ~200w section (target_words ~2-3x bullet words; strip AI contrast templates like 'It's not X, it's Y') with explicit subjects on every bullet (preferred)."},
                 "source_text": {"type": "string", "description": "Complete factual draft for 1-to-1 voice translation."},
                 "format": {"type": "string", "default": "auto"},
                 "context": {"type": "string"},

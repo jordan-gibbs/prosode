@@ -49,9 +49,9 @@ TRANSLATOR_RECIPE_VERSION = PROSODE_V2_RECIPE
 MODERN_FAITHFUL_RECIPES: tuple[str, ...] = (PROSODE_V2_RECIPE, HUMAN_FAITHFUL_V3_RECIPE)
 
 DEFAULT_DECODE_CONFIG: dict[str, Any] = {
-    "temperature": 0.84,
-    "min_p": 0.05,
-    "repetition_penalty": 1.04,
+    "temperature": 0.95,
+    "min_p": 0.02,
+    "repetition_penalty": 1.03,
     "damp_strength": 0.0,  # Law 4: NO AntiPeak distortion!
     "num_candidates": 6,   # K=6 Faithfulness + Zero-Hallucination + Human-Zone guard
     "max_model_len": MAX_MODEL_LEN,
@@ -2199,6 +2199,17 @@ def clean_generated_text(
     if source_text:
         t = strip_unsolicited_heading(t, source_text=source_text)
     t = dedup_repeated_paragraphs(t)
+    # Capitalize accidental lowercase ASCII sentence starts after sentence-ending punctuation
+    # (preserving domains like prosode.dev, camelCase like snapshotAsOf, iOS/macOS, e.g./i.e.)
+    def _cap_sent_start(m: re.Match[str]) -> str:
+        prefix, word = m.group(1), m.group(2)
+        if "." in word or "/" in word or "_" in word or any(ch.isupper() for ch in word[1:]):
+            return m.group(0)
+        if word.lower() in ("e.g", "i.e", "etc", "vs"):
+            return m.group(0)
+        return prefix + word[0].upper() + word[1:]
+
+    t = re.sub(r"([.!?][ \t]+)([a-z][A-Za-z0-9._/'-]*)", _cap_sent_start, t)
     if single_paragraph:
         paras = [p.strip() for p in re.split(r"\n\s*\n+", t) if p.strip()]
         if paras:
@@ -2797,9 +2808,13 @@ def extract_anchors(text: str, *, include_sentence_start_proper: bool = False) -
             urls_raw.append(nu)
             spans.append(m.span())
 
-    # Mask URLs before extracting handles/numbers/entities so URL paths don't create bogus anchors
+    # Mask URLs before extracting handles/numbers/entities so URL paths don't create bogus anchors,
+    # while preserving any trailing sentence punctuation (e.g. `prosode.dev/pass-pangram. Please`)
+    # so the next sentence's capitalized opener is never misread as a mid-sentence proper noun.
     masked = list(t)
     for s, e in spans:
+        while e > s and masked[e - 1] in ".,!?;:)]}\"'":
+            e -= 1
         for i in range(s, e):
             masked[i] = " "
     t_no_url = "".join(masked)
@@ -3788,6 +3803,7 @@ def audit_faithfulness_1to1(
     glossary: dict[str, str] | list[str] | str | None = None,
     is_span_reroll: bool = False,
     protected_spans: list[str] | None = None,
+    target_words: int | None = None,
 ) -> dict[str, Any]:
     """Deterministic Cond D+ 1-to-1 Anchor Fact Recall, Zero-Hallucination & Anti-Copy Audit."""
     src_a = extract_anchors(source_text, include_sentence_start_proper=True)
@@ -3970,7 +3986,9 @@ def audit_faithfulness_1to1(
         issues.append("missing_protected_span")
     if dropped_bullets:
         issues.append("dropped_bullet")
-    if (src_words >= 30 and len_ratio > 1.85) or (is_span_reroll and len_ratio > 1.85):
+    eff_len_denom = max(src_words, int(target_words)) if (target_words and int(target_words) > 0 and not is_span_reroll) else src_words
+    eff_len_ratio = cand_words / max(eff_len_denom, 1)
+    if (src_words >= 30 and eff_len_ratio > 1.85) or (is_span_reroll and len_ratio > 1.85):
         issues.append("length_explosion")
     if anchor_recall < 0.75:
         issues.append("low_anchor_recall")
@@ -4776,6 +4794,7 @@ def select_best_translation_candidate(
             glossary=glossary,
             is_span_reroll=is_span_reroll,
             protected_spans=protected_spans,
+            target_words=target_words,
         )
 
         slop_ok, sv, burst = editorial_slop_gate(c, source_text=source_text, allow_quotes=False, min_words=min_w)
@@ -4844,8 +4863,9 @@ def select_best_translation_candidate(
                 cost += (copy_ov - 0.45) * 65.0
             if copy_ov >= 0.85:
                 verbatim_echo = True
-        elif copy_ov >= (0.92 if src_is_non_en else 0.88):
+        elif copy_ov >= (0.88 if src_is_non_en else 0.58):
             verbatim_echo = True
+            cost += 38.0 + (copy_ov - 0.55) * 45.0
         # During revise() rerolls, heavily penalize echoing the rejected span verbatim
         if avoid_norm:
             avoid_ov = non_anchor_4gram_copy_ratio(avoid_text or "", c)
@@ -5157,12 +5177,17 @@ def select_best_translation_candidate(
             has_drop = 1 if (s_fa.get("dropped_bullets") or []) else 0
             has_miss = 1 if ((s_fa.get("missing_anchors") or []) or (s_fa.get("missing_protected_spans") or [])) else 0
             has_halluc = 1 if (s_fa.get("hallucinated_tokens") or []) else 0
-            return (has_lang, has_drop, has_miss, has_halluc, item["cost"], i)
+            has_echo = 1 if ("verbatim_echo" in (item.get("violations") or [])) else 0
+            return (has_lang, has_drop, has_miss, has_halluc, has_echo, item["cost"], i)
         return (item["cost"], i)
 
     best_idx = min(range(len(scored)), key=_candidate_rank_key)
     best = scored[best_idx]
     best_text = best["text"]
+    # Post-selection em-dash safety net: editorial_slop_gate already penalized em-dash candidates
+    # during ranking; if even the winning candidate leaked an em/en-dash (and source has none), detox it cleanly.
+    if ("\u2014" in best_text or "\u2013" in best_text) and not (source_text and ("\u2014" in source_text or "\u2013" in source_text)):
+        best_text = detox_dashes_and_quotes(best_text)
     best_fa = best["faithfulness"]
     best_violations = list(best["violations"])
 
@@ -5191,6 +5216,7 @@ def select_best_translation_candidate(
                 glossary=glossary,
                 is_span_reroll=is_span_reroll,
                 protected_spans=protected_spans,
+                target_words=target_words,
             )
             if (
                 re_fa["anchor_recall"] >= best_fa["anchor_recall"] - 1e-6
@@ -5228,6 +5254,7 @@ def select_best_translation_candidate(
                 glossary=glossary,
                 is_span_reroll=is_span_reroll,
                 protected_spans=protected_spans,
+                target_words=target_words,
             )
             best_fa = _preserve_nli_metadata(best_fa, re_fa, best_text)
             if eff_max_words is not None and effective_word_count(best_text) <= eff_max_words:

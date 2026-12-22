@@ -32,7 +32,7 @@ Read [`SKILL.md`](./SKILL.md) before taking action.
 1. **Pure Pre-RLHF Base Models Only**: Default `Qwen/Qwen3.5-9B-Base` (or `google/gemma-4-E4B`). Never swap to `-Instruct`, `-Chat`, or `-it` weights.
 2. **100% Pure-User Training (`prosode_v2_pure_user`)**: Keep zero generic default-tone dilution, 30% shuffled bullet-order synthesis, 2x `voice_edit` upsampling (never 4x double-counted), and adaptive step budgeting (~45-60s GPU training).
 3. **5 Universal Pre-RLHF Agent Guardrails**:
-   - Pass choppy 5-12 word telegraphic fragments in `notes` (never pre-written full sentences, which cause verbatim echoing).
+   - Prefer `mode="notes"` over `mode="translate"` on AI drafts: pass 3-6 choppy 5-12 word telegraphic fragments per ~200-word section (`target_words` ~2-3x bullet words), and keep AI contrast templates (`"It's not X, it's Y"`, `"However, ..."`, `"X, meanwhile..."`) and full polished sentences out of `notes` (they cause verbatim echoing and slop tells).
    - Include an explicit subject (`I`, `you`, `they`, `@handle`, or exact name) on every bullet so POV never flips.
    - Define unfamiliar product/brand names or jargon in `glossary` (e.g. `{"Pangram": "an AI text detector"}`).
    - Keep formats strictly separate per voice (e.g., X replies separate from standalone X posts; Reddit comments separate from long essays).

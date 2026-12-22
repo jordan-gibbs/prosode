@@ -1446,7 +1446,7 @@ def test_wave3_short_form_clipping_max_chars_and_auto_retry_batch() -> None:
     eng = _RetryRescueEngine()
     res = asyncio.run(eng.infer(voice_id="voc_x", source_text=hook_src, fmt="auto"))
     assert calls["n"] == 2
-    assert calls["temps"][1] <= 0.55
+    assert calls["temps"][1] < calls["temps"][0] and 0.85 <= calls["temps"][1] <= 0.92
     assert res["guards"].get("quality_retry_used") is True
     assert res["faithfulness"]["anchor_recall"] == 1.0
     assert "Prosode" in res["text"] and "LoRA" in res["text"] and "4" in res["text"]
@@ -2839,6 +2839,108 @@ def test_retry_tuning_temp_spread_and_person_none_framing() -> None:
     assert len(cands) == 4
     assert sorted(seen_temps) == [0.4, 0.48, 0.56, 0.64]
     assert pt == 4 and ct == 32
+
+
+def test_v051_decode_defaults_autocap_and_url_masking() -> None:
+    # 1. Human-band decoding defaults
+    assert cleanroom.DEFAULT_DECODE_CONFIG["temperature"] == 0.95
+    assert cleanroom.DEFAULT_DECODE_CONFIG["min_p"] == 0.02
+    assert cleanroom.DEFAULT_DECODE_CONFIG["repetition_penalty"] == 1.03
+
+    # 2. Auto-capitalization of accidental lowercase ASCII sentence starts while preserving domains & camelCase
+    raw = (
+        "Shipped v0.5.1 today. this fixes lowercase sentence starts! "
+        "prosode.dev stays lowercase. snapshotAsOf stays camelCase. iOS stays intact. "
+        "e.g. examples stay lowercase. really glad we caught it."
+    )
+    cleaned = cleanroom.clean_generated_text(raw)
+    assert "today. This fixes lowercase sentence starts!" in cleaned
+    assert "prosode.dev stays lowercase." in cleaned
+    assert "snapshotAsOf stays camelCase." in cleaned
+    assert "iOS stays intact." in cleaned
+    assert "e.g. examples stay lowercase." in cleaned
+    assert "lowercase. Really glad we caught it." in cleaned
+
+    # 3. URL trailing-period masking preserves sentence boundary so next sentence opener isn't a bogus proper noun
+    src_url = "Read the report at https://prosode.dev/pass-pangram. Please share feedback."
+    anchors = cleanroom.extract_anchors(src_url, include_sentence_start_proper=True)
+    assert "prosode.dev/pass-pangram" in anchors["urls"]
+    assert "Please" not in anchors["entities"]
+
+
+def test_v051_emdash_post_selection_detox_preserves_ranking_penalty() -> None:
+    src = "We shipped v0.5.1 today and cut cold start time by 38% across all 12 regions."
+    cand_with_dash = "We shipped v0.5.1 today — cutting cold start time by 38% across all 12 regions."
+    cand_clean = "We shipped v0.5.1 today, cutting cold start time by 38% across all 12 regions."
+
+    # During ranking, the em-dash candidate must still receive higher cost than the clean candidate
+    sel_both = cleanroom.select_best_translation_candidate([cand_with_dash, cand_clean], source_text=src)
+    assert sel_both["chosen_index"] == 1
+    assert sel_both["all_scores"][0]["cost"] > sel_both["all_scores"][1]["cost"]
+
+    # When even the winning candidate leaks an em-dash or en-dash (and source has none), final text is detoxed cleanly
+    sel_only_dash = cleanroom.select_best_translation_candidate([cand_with_dash], source_text=src)
+    assert "\u2014" not in sel_only_dash["text"]
+    assert "\u2013" not in sel_only_dash["text"]
+    assert "38%" in sel_only_dash["text"] and "12" in sel_only_dash["text"]
+
+    # If the source explicitly contained an em-dash, do not strip it unexpectedly
+    src_with_dash = "We shipped v0.5.1 today — cutting cold start time by 38% across all 12 regions."
+    sel_keep_dash = cleanroom.select_best_translation_candidate([cand_with_dash], source_text=src_with_dash)
+    assert "\u2014" in sel_keep_dash["text"]
+
+
+def test_v051_verbatim_echo_threshold_and_strict_enforcement() -> None:
+    src = (
+        "Most engineering teams spend months tweaking system prompts for frontier chat models, "
+        "only to watch every release announcement converge on the exact same polite corporate cadence "
+        "that readers immediately recognize as synthetic prose."
+    )
+    # Near-verbatim echo (copy_4gram >= 0.58) vs genuine voice rephrase preserving all anchors
+    near_copy = (
+        "Most engineering teams spend months tweaking system prompts for frontier chat models, "
+        "only to watch every release announcement converge on the exact same polite corporate cadence "
+        "that readers quickly spot as synthetic writing."
+    )
+    fresh_rephrase = (
+        "Teams burn months tuning system prompts on frontier chat models, yet their launch notes still "
+        "collapse into stiff corporate phrasing anyone can clock as machine-written."
+    )
+    fa_copy = cleanroom.audit_faithfulness_1to1(src, near_copy)
+    assert 0.58 <= fa_copy["copy_4gram"] < 0.88, f"Unexpected copy_4gram={fa_copy['copy_4gram']}"
+
+    sel_strict = cleanroom.select_best_translation_candidate(
+        [near_copy, fresh_rephrase],
+        source_text=src,
+        strict=True,
+    )
+    assert "verbatim_echo" in sel_strict["all_scores"][0]["violations"]
+    assert "verbatim_echo" not in sel_strict["all_scores"][1]["violations"]
+    assert sel_strict["chosen_index"] == 1
+
+
+def test_v051_length_explosion_respects_target_words() -> None:
+    # ~35-word choppy bullet list targeting a ~100-word section (~2.8x bullet words)
+    notes = (
+        "- I migrated 14 background workers from Celery to Go\n"
+        "- P95 queue lag dropped from 840ms to 32ms\n"
+        "- Monthly compute spend fell from $1,900 to $410\n"
+        "- Zero dropped webhooks across 30 days of production traffic"
+    )
+    cand_95w = (
+        "Last month I moved 14 background workers off Celery and rewrote the queue runner in Go. "
+        "The difference showed up immediately in production telemetry. "
+        "P95 queue lag dropped from 840ms down to 32ms, even during morning traffic spikes when billing jobs pile up. "
+        "Compute costs followed the same curve, falling from $1,900 a month to $410 without cutting any redundancy or retry headroom. "
+        "Across 30 full days of live production traffic we have had zero dropped webhooks, and deploys now finish in seconds instead of stalling worker pools."
+    )
+    fa_no_tw = cleanroom.audit_faithfulness_1to1(notes, cand_95w)
+    assert "length_explosion" in fa_no_tw["issues"]
+
+    fa_with_tw = cleanroom.audit_faithfulness_1to1(notes, cand_95w, target_words=100)
+    assert "length_explosion" not in fa_with_tw["issues"]
+    assert fa_with_tw["zero_hallucination"] is True
+
 
 
 
