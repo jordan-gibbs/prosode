@@ -1,6 +1,6 @@
 {
   "name": "prosode",
-  "version": "0.4.0",
+  "version": "0.5.1",
   "description": "Write new content in your own voice by training private writing-style text models. Prosode can train a model on as little as 20 to 200 samples of your own writing.",
   "author": {
     "name": "Thalient Labs Inc.",

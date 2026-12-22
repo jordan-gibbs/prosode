@@ -12,7 +12,7 @@
 - Pricing: 1st custom voice free + $1 credits, free Gen-2 polish retrain, $10 per extra voice, $1.20/1M input and $4.50/1M output tokens.
 
 ## 5 Universal Pre-RLHF Agent Guardrails
-1. Load `get_voice_playbook` first and pass choppy 5-12 word telegraphic fragments in `notes` (never pre-written full sentences, which cause verbatim echoing).
+1. Load `get_voice_playbook` first and prefer `mode="notes"` over `mode="translate"` on AI drafts: pass 3-6 choppy 5-12 word telegraphic fragments per ~200w section (`target_words` ~2-3x bullet words), keeping full polished sentences and AI contrast templates (`"It's not X, it's Y"`, `"However, ..."`) out of `notes`.
 2. Include an explicit subject (`I`, `you`, `they`, `@handle`, or exact name) on every bullet so POV never flips.
 3. Define unfamiliar product/brand names or jargon in `glossary` (e.g. `{"Pangram": "an AI text detector"}`).
 4. Keep formats strictly separate per voice (X replies separate from standalone X posts; Reddit comments separate from long essays).

@@ -1913,7 +1913,7 @@ class DaytonaInferenceEngine:
         long_doc: bool = False,
         strict: bool = False,
         return_candidates: int = 1,
-        temperature: float = 0.84,
+        temperature: float = 0.95,
     ) -> bool:
         """Trigger 1 fast automatic retry batch when batch 1 has low anchor recall, NLI contradiction, hallucination, clipping,
         missing URLs/protected spans, invented quotes, rate/unit swaps, length explosion, max_words overflow, or anecdotes."""
@@ -2348,10 +2348,12 @@ class DaytonaInferenceEngine:
                     retry_temp = min(1.05, max(float(temperature), 0.92))
                 else:
                     retry_hint = (
-                        f"{struct['structure_hint']} {person_prompt_hint} {cjk_hint} Include every exact name, number, and fact below verbatim. "
-                        "Invent nothing."
+                        f"{struct['structure_hint']} {person_prompt_hint} {cjk_hint} Cover every exact name, number, and fact below naturally in the target voice "
+                        "(do not copy bullet phrasing verbatim). Invent nothing."
                     ).strip()
-                    retry_temp = min(float(temperature), 0.55)
+                    # Keep retry temperature in the proven human-decoding band (never collapse to 0.55,
+                    # which causes verbatim echoing and AI-detector regressions).
+                    retry_temp = max(0.86, min(float(temperature), 0.92)) if float(temperature) >= 0.70 else float(temperature)
                 retry_prompt = build_prompt(
                     facts=retry_notes,
                     voice=retry_voice,
@@ -2839,7 +2841,7 @@ class DaytonaInferenceEngine:
                     adapter_key=adapter_key,
                     adapter_url=adapter_url,
                     eff_max_tokens=eff_max_tokens,
-                    temperature=min(float(temperature), 0.55),
+                    temperature=max(0.84, min(float(temperature), 0.90)) if float(temperature) >= 0.70 else float(temperature),
                     min_p=min_p,
                     repetition_penalty=repetition_penalty,
                     num_candidates=retry_k,

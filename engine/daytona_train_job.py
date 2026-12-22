@@ -602,7 +602,7 @@ PLAYBOOK_CHANNEL_TEMPLATES: dict[str, dict[str, Any]] = {
             "target_words_max": 65,
             "person": "I",
             "return_candidates": 2,
-            "temperature": 0.85,
+            "temperature": 0.95,
         },
     },
     "email_reply": {
@@ -632,7 +632,7 @@ PLAYBOOK_CHANNEL_TEMPLATES: dict[str, dict[str, Any]] = {
             "target_words_max": 110,
             "person": "I",
             "return_candidates": 2,
-            "temperature": 0.82,
+            "temperature": 0.95,
         },
     },
     "cold_email": {
@@ -662,7 +662,7 @@ PLAYBOOK_CHANNEL_TEMPLATES: dict[str, dict[str, Any]] = {
             "target_words_max": 85,
             "person": "I",
             "return_candidates": 2,
-            "temperature": 0.84,
+            "temperature": 0.95,
         },
     },
     "article": {
@@ -693,7 +693,7 @@ PLAYBOOK_CHANNEL_TEMPLATES: dict[str, dict[str, Any]] = {
             "target_words_max": 450,
             "person": "auto",
             "return_candidates": 2,
-            "temperature": 0.82,
+            "temperature": 0.95,
         },
     },
     "announcement": {
@@ -723,7 +723,7 @@ PLAYBOOK_CHANNEL_TEMPLATES: dict[str, dict[str, Any]] = {
             "target_words_max": 220,
             "person": "we",
             "return_candidates": 2,
-            "temperature": 0.82,
+            "temperature": 0.95,
         },
     },
     "general": {
@@ -752,7 +752,7 @@ PLAYBOOK_CHANNEL_TEMPLATES: dict[str, dict[str, Any]] = {
             "target_words_max": 180,
             "person": "auto",
             "return_candidates": 2,
-            "temperature": 0.84,
+            "temperature": 0.95,
         },
     },
 }
@@ -770,7 +770,7 @@ SYS_DISTILL_PLAYBOOK = (
     '  "signature_moves": ["<observed recurring rhetorical/structural habit in the samples>"],\n'
     '  "taboos": ["<specific phrasing, tone, or structural patterns this author avoids>"],\n'
     '  "exemplars": [{"sample_index": 1, "label": "<short label>", "beat_breakdown": "<Beat1 -> Beat2>"}],\n'
-    '  "recommended_params": {"mode": "notes", "format": "<x_post|email|prose|announcement|auto>", "target_words_min": 30, "target_words_max": 140, "person": "I"|"we"|"none"|"auto", "return_candidates": 2, "temperature": 0.84}\n'
+    '  "recommended_params": {"mode": "notes", "format": "<x_post|email|prose|announcement|auto>", "target_words_min": 30, "target_words_max": 140, "person": "I"|"we"|"none"|"auto", "return_candidates": 2, "temperature": 0.95}\n'
     "}\n"
     "RULES:\n"
     "- Base every beat, move, rule, and taboo strictly on concrete recurring patterns visible across multiple provided samples, interview context, and user voice_edits.\n"
@@ -1629,7 +1629,7 @@ def render_playbook_markdown(
         "",
         "## Recommended draft_in_voice Params",
         f'- `mode`: `"{rp.get("mode", "notes")}"` | `format`: `"{rp.get("format", "auto")}"` | `person`: `"{rp.get("person", "auto")}"`',
-        f'- `target_words`: {words_range} | `return_candidates`: `{rp.get("return_candidates", 2)}` | `temperature`: `{rp.get("temperature", 0.84)}`',
+        f'- `target_words`: {words_range} | `return_candidates`: `{rp.get("return_candidates", 2)}` | `temperature`: `{rp.get("temperature", 0.95)}`',
     ])
 
     lines.extend(["", "## Custom Rules"])

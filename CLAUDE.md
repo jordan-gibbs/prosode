@@ -39,7 +39,7 @@ claude mcp add prosode-local \
 
 Always call `get_voice_playbook(model=<slug>)` before drafting so your bullets follow the author's exact post anatomy and custom rules, then apply these 5 guardrails:
 
-1. **Choppy 5-12 word telegraphic fragments in `notes`:** Never pass pre-written full sentences (which cause verbatim echoing). Pass `source_text` only for explicit 1-to-1 translation of an existing draft.
+1. **3-6 choppy 5-12 word telegraphic fragments per ~200w section (`target_words` ~2-3x bullet words), zero AI contrast templates:** Prefer `mode="notes"` over `mode="translate"` on AI drafts. Never pass pre-written full sentences or AI contrast frames (`"It's not X, it's Y"`, `"However, ..."`, `"X, meanwhile..."`), which cause verbatim echoing and slop tells. Pass `source_text` only for explicit 1-to-1 translation of an existing draft.
 2. **Explicit subject on every bullet:** Include `I`, `you`, `they`, `@handle`, or the exact name on every bullet so POV never flips.
 3. **Define unfamiliar names/jargon in `glossary`:** Example: `{"Pangram": "an AI text detector"}`.
 4. **Keep formats strictly separate per voice:** X replies separate from standalone X posts; Reddit comments separate from long essays.

@@ -74,7 +74,7 @@ In our blind multi-detector H200 bakeoff comparing V2 Pure-User 9B + Cloud Voice
 ### 5 Universal Pre-RLHF Agent Guardrails
 
 When calling `draft_in_voice` from Claude Code, Codex, Cursor, Gemini CLI, or custom scripts (after loading `get_voice_playbook`):
-1. **Pass choppy 5-12 word telegraphic fragments in `notes`** (never pre-written full sentences, which cause verbatim echoing).
+1. **Pass 3-6 choppy 5-12 word telegraphic fragments per ~200w section (`target_words` ~2-3x bullet words)** and prefer `mode="notes"` over `mode="translate"` on AI drafts (keep full polished sentences and AI contrast templates like `"It's not X, it's Y"` out of `notes` so the model never echoes chat-model phrasing).
 2. **Include an explicit subject (`I`, `you`, `they`, `@handle`, or exact name) on every bullet** so POV never flips.
 3. **Define unfamiliar product/brand names or jargon in `glossary`** (e.g. `{"Pangram": "an AI text detector"}`).
 4. **Keep formats strictly separate per voice** (e.g. X replies separate from standalone X posts; Reddit comments separate from long essays).
