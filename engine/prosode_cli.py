@@ -1,17 +1,18 @@
 #!/usr/bin/env python3
-"""Prosode Local CLI: clean samples, train private V2 voice LoRAs + Playbooks, serve, draft, and revise.
+"""Prosode Local CLI: clean samples, train private V3 voice LoRAs + Playbooks, serve, draft, and revise.
 
-Wraps the core Prosode V2 ML engine (`cleanroom.py`, `daytona_train_job.py`,
-`daytona_infer_server.py`) so humans and coding agents can run the entire
-pure-user training & inference pipeline on any local or cloud CUDA GPU without
-R2 or Daytona accounts.
+Wraps the core Prosode V3 ML engine (`cleanroom.py`, `daytona_train_job.py`,
+`daytona_infer_server.py`) for pre-RLHF Standard 9B (`Qwen/Qwen3.5-9B-Base`) and
+Pro 35B (`Qwen/Qwen3.5-35B-A3B`) workflows so humans and coding agents can run
+the entire pure-user training & inference pipeline on any local or cloud CUDA GPU
+without R2 or Daytona accounts.
 
 Examples:
   python engine/prosode_cli.py clean samples.jsonl
   python engine/prosode_cli.py train --voice pm_slack --samples samples.jsonl --output ./adapters/pm_slack
   python engine/prosode_cli.py playbook --adapter ./adapters/pm_slack
   python engine/prosode_cli.py serve --port 8000
-  python engine/prosode_cli.py draft --adapter ./adapters/pm_slack --notes "- I cut billing webhook retries to 3\n- P95 latency dropped 42%"
+  python engine/prosode_cli.py draft --adapter ./adapters/pm_slack --notes "- I cut billing webhook retries to 3\n- P95 latency dropped 42%" --person I --audience public
 """
 from __future__ import annotations
 
@@ -70,6 +71,21 @@ def cmd_clean(args: argparse.Namespace) -> int:
 
 
 def cmd_train(args: argparse.Namespace) -> int:
+    if args.gguf:
+        if not args.llamacpp_dir:
+            print(
+                "Error: --gguf requires --llamacpp-dir (or PROSODE_LLAMACPP_DIR) pointing to a llama.cpp checkout containing convert_lora_to_gguf.py.",
+                file=sys.stderr,
+            )
+            return 1
+        converter = Path(args.llamacpp_dir) / "convert_lora_to_gguf.py"
+        if not converter.is_file():
+            print(
+                f"Error: --gguf converter not found at {converter}. Pass --llamacpp-dir pointing to a valid llama.cpp checkout.",
+                file=sys.stderr,
+            )
+            return 1
+
     samples_path = Path(args.samples).resolve()
     if not samples_path.is_file():
         print(f"Error: samples file not found: {samples_path}", file=sys.stderr)
@@ -108,7 +124,7 @@ def cmd_train(args: argparse.Namespace) -> int:
     env = os.environ.copy()
     if args.low_vram:
         env["PROSODE_LOW_VRAM"] = "1"
-    print(f"[prosode] Training V2 pure-user voice '{args.voice}' on pre-RLHF {base_model} -> {out_dir}")
+    print(f"[prosode] Training V3 pure-user voice '{args.voice}' on pre-RLHF {base_model} -> {out_dir}")
     res = subprocess.run(cmd, env=env)
     if res.returncode == 0 and args.gguf:
         return convert_adapter_to_gguf(out_dir, base_model, args.llamacpp_dir)
@@ -120,12 +136,16 @@ def convert_adapter_to_gguf(adapter_dir: Path, base_model: str, llamacpp_dir: st
     if not llamacpp_dir:
         print("Error: pass --llamacpp-dir or set PROSODE_LLAMACPP_DIR to a llama.cpp checkout", file=sys.stderr)
         return 1
+    converter = Path(llamacpp_dir) / "convert_lora_to_gguf.py"
+    if not converter.is_file():
+        print(f"Error: converter not found at {converter}", file=sys.stderr)
+        return 1
     from huggingface_hub import snapshot_download
 
     base_dir = snapshot_download(base_model, allow_patterns=["*.json", "*.txt", "*.jinja"])
     cmd = [
         sys.executable,
-        str(Path(llamacpp_dir) / "convert_lora_to_gguf.py"),
+        str(converter),
         "--base", base_dir,
         "--outtype", "f16",
         "--outfile", str(adapter_dir / "adapter.gguf"),
@@ -146,6 +166,8 @@ def cmd_serve(args: argparse.Namespace) -> int:
     secret = args.secret or env.get("PROSODE_INTERNAL_SECRET") or "local-dev-secret"
     env["PROSODE_INTERNAL_SECRET"] = secret
     env["PROSODE_BASE_MODEL"] = cleanroom.validate_pure_base_model(args.base_model)
+    env["HOST"] = args.host
+    env["PORT"] = str(args.port)
     if args.eager:
         env["PROSODE_EAGER_LOAD"] = "true"
     if args.backend:
@@ -220,7 +242,24 @@ def cmd_draft(args: argparse.Namespace) -> int:
     if args.max_chars:
         payload["max_chars"] = args.max_chars
     if args.person:
-        payload["person"] = args.person
+        legacy_person = {"first": "I", "second": "auto", "third": "none"}
+        payload["person"] = legacy_person.get(args.person, args.person)
+        if args.person == "second" and not args.audience:
+            payload["audience"] = "direct"
+    if args.audience:
+        payload["audience"] = args.audience
+    if args.tense:
+        payload["tense"] = args.tense
+    if args.goal:
+        payload["goal"] = args.goal
+    if args.register:
+        payload["register"] = args.register
+    if args.no_anecdotes:
+        payload["no_anecdotes"] = True
+    if args.strict:
+        payload["strict"] = True
+    if args.sentence_audit:
+        payload["sentence_audit"] = True
     if args.return_candidates and args.return_candidates > 1:
         payload["return_candidates"] = args.return_candidates
 
@@ -242,13 +281,23 @@ def cmd_revise(args: argparse.Namespace) -> int:
         "draft": args.draft,
     }
     if args.mode:
-        payload["mode"] = args.mode
-    if args.replacements:
-        payload["replacements"] = json.loads(args.replacements)
+        payload["mode"] = "atomic" if args.mode == "delete_sentences" else args.mode
+    merged_reps: list[dict[str, Any]] = json.loads(args.replacements) if args.replacements else []
     if args.delete_sentences:
-        payload["delete_sentences"] = json.loads(args.delete_sentences)
+        for item in json.loads(args.delete_sentences):
+            if isinstance(item, int):
+                sents = cleanroom.split_sentences(args.draft)
+                if 0 <= item < len(sents):
+                    merged_reps.append({"find": sents[item], "replace": ""})
+            elif str(item).strip():
+                merged_reps.append({"find": str(item), "replace": ""})
     if args.delete_sentence_indices:
-        payload["delete_sentence_indices"] = json.loads(args.delete_sentence_indices)
+        sents = cleanroom.split_sentences(args.draft)
+        for idx in json.loads(args.delete_sentence_indices):
+            if isinstance(idx, int) and 0 <= idx < len(sents):
+                merged_reps.append({"find": sents[idx], "replace": ""})
+    if merged_reps:
+        payload["replacements"] = merged_reps
     if args.target_span:
         payload["target_span"] = args.target_span
     if args.paragraph_index is not None:
@@ -284,7 +333,7 @@ def cmd_playbook(args: argparse.Namespace) -> int:
     else:
         md = meta.get("playbook_markdown")
         if not md:
-            print("No distilled V2 Voice Playbook found in prosode_meta.json (legacy V1 adapter).", file=sys.stderr)
+            print("No distilled Voice Playbook found in prosode_meta.json (legacy V1 adapter).", file=sys.stderr)
             return 1
         print(md)
     return 0
@@ -312,7 +361,9 @@ def cmd_list(args: argparse.Namespace) -> int:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    ap = argparse.ArgumentParser(description="Prosode local CLI for private voice LoRA training and inference.")
+    ap = argparse.ArgumentParser(
+        description="Prosode V3 local CLI for pre-RLHF Standard 9B & Pro 35B voice LoRA training and inference."
+    )
     sub = ap.add_subparsers(dest="command", required=True)
 
     p_clean = sub.add_parser("clean", help="Run Zero-Orphan Cleanroom filter on a samples file.")
@@ -320,7 +371,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_clean.add_argument("--out", help="Optional output JSONL path for cleaned samples.")
     p_clean.set_defaults(func=cmd_clean)
 
-    p_train = sub.add_parser("train", help="Train a private V2 pure-user voice LoRA + Playbook on a pre-RLHF base model.")
+    p_train = sub.add_parser(
+        "train",
+        help="Train a private Prosode V3 pure-user voice LoRA + Playbook on pre-RLHF Standard 9B (or Pro 35B via daytona_train_job.py).",
+    )
     p_train.add_argument("--voice", required=True, help="Voice slug (e.g. pm_slack, cold_email).")
     p_train.add_argument("--samples", required=True, help="Path to single-channel user writing samples (20-200 recommended).")
     p_train.add_argument("--output", help="Output directory for LoRA adapter (default: ./adapters/<voice>).")
@@ -328,12 +382,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_train.add_argument("--interview-context", default=None, help="Optional onboarding context (channel, audience, taboos) woven into the distilled Voice Playbook.")
     p_train.add_argument("--base-model", default=cleanroom.DEFAULT_BASE_MODEL)
     p_train.add_argument("--format", default="post")
-    p_train.add_argument("--lora-r", type=int, default=None, help="Override adaptive V2 LoRA rank (default: adaptive r=32).")
-    p_train.add_argument("--lora-alpha", type=int, default=None, help="Override adaptive V2 LoRA alpha (default: adaptive alpha=64).")
-    p_train.add_argument("--epochs", type=int, default=None, help="Override adaptive V2 epoch budget (default: adaptive ~45-62 steps).")
-    p_train.add_argument("--lr", type=float, default=None, help="Override adaptive V2 learning rate.")
-    p_train.add_argument("--low-vram", action="store_true", help="Train in 4-bit on an 8 GB GPU (slower).")
-    p_train.add_argument("--gguf", action="store_true", help="Also write adapter.gguf for the llamacpp backend.")
+    p_train.add_argument("--lora-r", type=int, default=None, help="Override adaptive V3 LoRA rank (default: adaptive r=64).")
+    p_train.add_argument("--lora-alpha", type=int, default=None, help="Override adaptive V3 LoRA alpha (default: adaptive alpha=128).")
+    p_train.add_argument("--epochs", type=int, default=None, help="Override adaptive V3 epoch budget (default: adaptive step budget).")
+    p_train.add_argument("--lr", type=float, default=None, help="Override adaptive V3 learning rate.")
+    p_train.add_argument("--low-vram", action="store_true", help="Train in 4-bit QLoRA on an 8 GB GPU (slower).")
+    p_train.add_argument("--gguf", action="store_true", help="Also write adapter.gguf for the llamacpp backend (requires --llamacpp-dir).")
     p_train.add_argument("--llamacpp-dir", default=os.environ.get("PROSODE_LLAMACPP_DIR"))
     p_train.set_defaults(func=cmd_train)
 
@@ -343,12 +397,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_gguf.add_argument("--llamacpp-dir", default=os.environ.get("PROSODE_LLAMACPP_DIR"))
     p_gguf.set_defaults(func=cmd_to_gguf)
 
-    p_pb = sub.add_parser("playbook", help="Inspect the auto-distilled V2 Voice Playbook for a trained local adapter.")
+    p_pb = sub.add_parser("playbook", help="Inspect the auto-distilled Prosode V3 Voice Playbook for a trained local adapter.")
     p_pb.add_argument("--adapter", required=True, help="Path to local LoRA adapter directory.")
     p_pb.add_argument("--json", action="store_true", help="Print structured JSON playbook instead of Skill Markdown.")
     p_pb.set_defaults(func=cmd_playbook)
 
-    p_serve = sub.add_parser("serve", help="Start local FastAPI multi-LoRA + NLI reranking server.")
+    p_serve = sub.add_parser("serve", help="Start local FastAPI multi-LoRA + NLI reranking server (Standard 9B or Pro 35B).")
     p_serve.add_argument("--host", default="127.0.0.1")
     p_serve.add_argument("--port", type=int, default=8000)
     p_serve.add_argument("--base-model", default=cleanroom.DEFAULT_BASE_MODEL)
@@ -371,7 +425,52 @@ def build_parser() -> argparse.ArgumentParser:
     p_draft.add_argument("--target-words", type=int, default=None)
     p_draft.add_argument("--max-words", type=int, default=None)
     p_draft.add_argument("--max-chars", type=int, default=None)
-    p_draft.add_argument("--person", choices=["first", "second", "third"], default=None)
+    p_draft.add_argument(
+        "--person",
+        choices=["auto", "I", "we", "none", "first", "second", "third"],
+        default=None,
+        help="Pronoun perspective lock: auto, I, we, or none (legacy first/second/third also accepted).",
+    )
+    p_draft.add_argument(
+        "--audience",
+        default=None,
+        help="Reader/audience lock: auto, public, direct, team, or short readership string (<=120 chars).",
+    )
+    p_draft.add_argument(
+        "--tense",
+        choices=["auto", "past", "present", "future"],
+        default=None,
+        help="Grammatical tense lock: auto, past, present, or future.",
+    )
+    p_draft.add_argument(
+        "--goal",
+        default=None,
+        help="Optional short communicative intent (<=200 chars) kept separate from factual notes.",
+    )
+    p_draft.add_argument(
+        "--register",
+        choices=["auto", "casual", "plain", "technical", "formal"],
+        default=None,
+        help="Tone/formality register lock: auto, casual, plain, technical, or formal.",
+    )
+    p_draft.add_argument(
+        "--no-anecdotes",
+        action="store_true",
+        default=False,
+        help="Suppress personal anecdotes or ungrounded stories.",
+    )
+    p_draft.add_argument(
+        "--strict",
+        action="store_true",
+        default=False,
+        help="Auto-retry or prune unsupported claims and run full bidirectional sentence_audit.",
+    )
+    p_draft.add_argument(
+        "--sentence-audit",
+        action="store_true",
+        default=False,
+        help="Return sentence-by-sentence bidirectional NLI meaning-drift report in faithfulness.sentence_audit.",
+    )
     p_draft.add_argument("--return-candidates", type=int, default=1, help="Return top 1-4 ranked candidates (2+ recommended; 4 for non-English).")
     p_draft.add_argument("--url", default=os.environ.get("PROSODE_LOCAL_URL", "http://127.0.0.1:8000"))
     p_draft.add_argument("--secret", default=None)

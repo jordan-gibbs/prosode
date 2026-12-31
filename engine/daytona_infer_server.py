@@ -8,7 +8,7 @@ on port `8000` with cold-by-default (`$0/hr` idle) lifecycle:
 
 Capabilities:
   - Loads pure pre-RLHF base model ONLY (`Qwen/Qwen3.5-9B-Base` default, `google/gemma-4-E4B` optional).
-  - Primary engine: vLLM `AsyncLLMEngine` (`enable_lora=True`, `max_lora_rank=32`, `max_loras=16`,
+  - Primary engine: vLLM `AsyncLLMEngine` (`enable_lora=True`, `max_lora_rank=64`, `max_loras=12`,
     `max_model_len=32768`, `enable_prefix_caching=True`).
   - Automatic fallback: `transformers` + `peft` with `ZeroTellLogitsProcessor(damp_strength=0.0)`
     if `PROSODE_INFER_BACKEND=transformers` or `vllm` is not installed.
@@ -36,6 +36,7 @@ import math
 import os
 import re
 import shutil
+import subprocess
 import sys
 import tarfile
 import time
@@ -49,13 +50,19 @@ THIS_DIR = Path(__file__).resolve().parent
 if str(THIS_DIR) not in sys.path:
     sys.path.insert(0, str(THIS_DIR))
 
+import cleanroom as _cleanroom_mod  # noqa: E402
 from cleanroom import (  # noqa: E402
     ALLOWED_PURE_BASE_MODELS,
     DEFAULT_BASE_MODEL,
     DEFAULT_DECODE_CONFIG,
+    FLUFF_PADDING_GUARD_REV,
+    HEAVY_V1_RECIPE,
     HUMAN_FAITHFUL_V3_RECIPE,
     MAX_MODEL_LEN,
     MODERN_FAITHFUL_RECIPES,
+    PROSODE_V3_RECIPE,
+    PROSODE_V2_2_RECIPE,
+    PROSODE_V2_1_RECIPE,
     PROSODE_V2_RECIPE,
     TRANSLATION_STOP_SEQUENCES,
     TRANSLATOR_RECIPE_VERSION,
@@ -68,6 +75,8 @@ from cleanroom import (  # noqa: E402
     apply_atomic_replacements,
     apply_strict_postprocess,
     audit_faithfulness_1to1,
+    build_control_prompt_lines,
+    build_heavy_native_prompt,
     build_prompt,
     build_revise_span_prompt,
     build_telegraphic_prompt,
@@ -76,13 +85,21 @@ from cleanroom import (  # noqa: E402
     clean_generated_text,
     compute_translation_max_tokens,
     detect_modality_escalation,
+    detect_unprompted_email_greeting_bleed,
+    editorial_slop_gate,
     effective_word_count,
     enforce_context_budget,
     enforce_max_words_budget,
     ensure_anchors_in_notes,
     extract_forbidden_terms_from_feedback,
     format_glossary_block,
+    has_duplicate_sentences,
     infer_input_structure,
+    normalize_audience,
+    normalize_goal,
+    normalize_register,
+    normalize_tense,
+    resolve_effective_audience,
     is_cjk_heavy,
     is_likely_non_english,
     locate_target_span,
@@ -97,10 +114,24 @@ from cleanroom import (  # noqa: E402
 
 SERVICE_NAME = "prosode-daytona-infer"
 DEFAULT_R2_BUCKET = "prosode-adapters"
+DEFAULT_HUMANBASE_R2_KEY = ""
 DEFAULT_NLI_MODEL = "cross-encoder/nli-deberta-v3-small"
 DEFAULT_MULTILINGUAL_NLI_MODEL = "MoritzLaurer/mDeBERTa-v3-base-mnli-xnli"
 LOCAL_ADAPTER_CACHE = Path(os.environ.get("PROSODE_ADAPTER_CACHE", "/tmp/prosode_adapters"))
 ALLOWED_INFER_MODES = ("auto", "translate", "facts")
+
+
+def _file_sha256(path_str: str | None) -> str | None:
+    if not path_str:
+        return None
+    try:
+        return hashlib.sha256(Path(path_str).read_bytes()).hexdigest()
+    except Exception:
+        return None
+
+
+CLEANROOM_SHA256 = _file_sha256(getattr(_cleanroom_mod, "__file__", None))
+INFER_SERVER_SHA256 = _file_sha256(__file__)
 
 
 def read_adapter_meta(adapter_dir: Path | None) -> dict[str, Any]:
@@ -117,6 +148,23 @@ def read_adapter_meta(adapter_dir: Path | None) -> dict[str, Any]:
         return {}
 
 
+def _sampling_params_fields(sp_cls: Any) -> set[str]:
+    """Collect supported field names for vLLM SamplingParams (supports msgspec.Struct, dataclasses, and plain classes)."""
+    fields: set[str] = set()
+    fields.update(str(f) for f in (getattr(sp_cls, "__struct_fields__", ()) or ()))
+    ann = getattr(sp_cls, "__annotations__", None)
+    if isinstance(ann, dict):
+        fields.update(str(k) for k in ann.keys())
+    try:
+        fields.update(inspect.signature(sp_cls.__init__).parameters.keys())
+    except (TypeError, ValueError):
+        pass
+    fields.discard("self")
+    fields.discard("args")
+    fields.discard("kwargs")
+    return fields
+
+
 def _looks_like_bullet_list(text: str) -> bool:
     lines = [ln.strip() for ln in (text or "").splitlines() if ln.strip()]
     if not lines:
@@ -125,10 +173,139 @@ def _looks_like_bullet_list(text: str) -> bool:
     return (bullet_lines / len(lines)) >= 0.5
 
 
+def _trim_boundary_sentence(text: str, *, from_end: bool, max_chars: int = 140) -> str:
+    """Extract a single compact seam sentence (<=max_chars) from prefix (last) or suffix (first)."""
+    sents = [re.sub(r"\s+", " ", s).strip() for s in split_sentences(text or "") if s.strip()]
+    if not sents:
+        return ""
+    raw = sents[-1] if from_end else sents[0]
+    if len(raw) <= max_chars:
+        return raw
+    if from_end:
+        tail = raw[-max_chars:]
+        if " " in tail:
+            tail = tail.split(" ", 1)[1].strip()
+        return f"...{tail}"
+    head = raw[:max_chars]
+    if " " in head:
+        head = head.rsplit(" ", 1)[0].strip()
+    return f"{head}..."
+
+
+def _build_heavy_reroll_span_inputs(
+    *,
+    original_span: str,
+    eff_facts: str | None,
+    prefix: str = "",
+    suffix: str = "",
+    context: str | None = None,
+    span_tw: int = 60,
+    is_single_para: bool = True,
+    person: str = "auto",
+    forbidden_terms: list[str] | None = None,
+    include_boundary: bool = True,
+    preserve_draft_mode: bool = False,
+) -> tuple[str, str, str]:
+    """Build clean heavy-mode reroll_span (input_text, input_kind, context_str).
+
+    Avoids dumping 450-char raw prefix/suffix paragraphs (which triggers pink-elephant copying)
+    by passing at most a compact 1-line boundary note (<=140c seam sentence per side), and extracts
+    choppy sparse notes from original_span when eff_facts is empty.
+    """
+    span_ctx_parts: list[str] = []
+    if context and context.strip():
+        span_ctx_parts.append(context.strip()[:2500])
+
+    if include_boundary:
+        seam_bits: list[str] = []
+        if prefix and prefix.strip():
+            prev_s = _trim_boundary_sentence(prefix, from_end=True, max_chars=140)
+            if prev_s:
+                seam_bits.append(f'ends before span: "{prev_s}"')
+        if suffix and suffix.strip():
+            next_s = _trim_boundary_sentence(suffix, from_end=False, max_chars=140)
+            if next_s:
+                seam_bits.append(f'resumes after span: "{next_s}"')
+        if seam_bits:
+            span_ctx_parts.append("Boundary continuity only (never repeat seam text): " + " | ".join(seam_bits))
+
+    span_ctx_parts.append(
+        f"Write ONLY the replacement {'paragraph' if is_single_para else 'section'} "
+        f"(~{span_tw} words, {'one tight paragraph' if is_single_para else 'matching structure'})."
+    )
+
+    if eff_facts and eff_facts.strip():
+        heavy_span_input = eff_facts.strip()
+        heavy_span_kind = "sparse_notes"
+    elif preserve_draft_mode:
+        heavy_span_input = (original_span or "").strip()
+        heavy_span_kind = "ai_draft_rewrite"
+    else:
+        cleaned_orig = (original_span or "").strip()
+        for ft in forbidden_terms or []:
+            if ft and ft.strip():
+                cleaned_orig = re.sub(rf"\b{re.escape(ft.strip())}\b", "", cleaned_orig, flags=re.IGNORECASE)
+        cleaned_orig = re.sub(r"\s{2,}", " ", cleaned_orig).strip() or (original_span or "").strip()
+        heavy_span_input = ensure_anchors_in_notes(
+            cleaned_orig,
+            strip_prose_to_choppy_notes(cleaned_orig, person=person),
+        )
+        heavy_span_kind = "sparse_notes"
+
+    return heavy_span_input, heavy_span_kind, "\n\n".join(span_ctx_parts)
+
+
+def _inject_control_lines(prompt_text: str, ctrl_lines: list[str]) -> str:
+    """Inject POV/Audience/Tense/Goal/Register lines cleanly right before Facts:/Source draft:."""
+    lines = [ln.strip() for ln in (ctrl_lines or []) if ln and ln.strip() and ln.strip() not in prompt_text]
+    if not lines:
+        return prompt_text
+    block = "\n".join(lines)
+    for anchor in ("\nFacts:\n", "\nSource draft:\n", "\nReplacement facts:\n", "\nPassage to rewrite:\n"):
+        if anchor in prompt_text:
+            return prompt_text.replace(anchor, f"\n{block}{anchor}", 1)
+    return f"{block}\n{prompt_text}"
+
+
+def _build_unmet_constraint_warnings(
+    violations: list[str] | set[str] | None,
+    *,
+    person: str = "auto",
+    audience: str = "auto",
+    tense: str = "auto",
+    fmt: str | None = None,
+) -> list[str]:
+    """Return clear actionable warnings whenever a requested POV/audience/tense constraint remains unmet."""
+    vset = set(violations or ())
+    out: list[str] = []
+    if "person_mismatch" in vset:
+        out.append(
+            f"Requested POV constraint (person='{person}') remained unmet after retry (faithfulness.issues='person_mismatch'). "
+            "Fix the specific pronoun span with a 1-4 word revise_in_voice(mode='atomic', replacements=[...]) micro-patch ($0 GPU cost, preserves voice cadence) instead of rewriting the sentence."
+        )
+    if "audience_mismatch" in vset:
+        eff_aud = resolve_effective_audience(audience, fmt)
+        out.append(
+            f"Public audience constraint (audience='{eff_aud}') detected unprompted 'you'/'your' client-style address (faithfulness.issues='audience_mismatch'). "
+            "Fix the specific 'your <noun>' / 'you' span with a 1-4 word revise_in_voice(mode='atomic', replacements=[...]) micro-patch ($0 GPU cost) instead of rewriting the sentence."
+        )
+    if "tense_mismatch" in vset:
+        out.append(
+            f"Requested tense constraint (tense='{tense}') remained unmet after retry (faithfulness.issues='tense_mismatch'). "
+            "Fix the specific verb phrase (e.g. \"I've moved\" -> \"I moved\") with a 1-4 word revise_in_voice(mode='atomic', replacements=[...]) micro-patch ($0 GPU cost) instead of rewriting the sentence."
+        )
+    if "tense_clash" in vset:
+        out.append(
+            "Detected present-perfect + explicit past-time anchor tense clash (e.g. \"I've bought ... 6 years ago\"; faithfulness.issues='tense_clash'). "
+            "Fix the specific verb phrase with a 1-4 word revise_in_voice(mode='atomic', replacements=[...]) micro-patch ($0 GPU cost) instead of rewriting the sentence."
+        )
+    return out
+
+
 def _resolve_prompt_and_mode(
     *,
     is_v2_translator: bool = False,
-    recipe_version: str = PROSODE_V2_RECIPE,
+    recipe_version: str = PROSODE_V3_RECIPE,
     mode: str,
     source_text: str | None,
     facts: str | None,
@@ -173,7 +350,7 @@ def _resolve_prompt_and_mode(
 
     audit_preview = eff_source or eff_facts or ""
     eff_voice_desc = voice_description
-    if is_cjk_heavy(audit_preview) and "same language" not in (eff_voice_desc or "").lower():
+    if (is_cjk_heavy(audit_preview) or is_likely_non_english(audit_preview)) and "same language" not in (eff_voice_desc or "").lower():
         eff_voice_desc = f"{(eff_voice_desc or '').strip()} (write in the same language as Notes)".strip()
     struct = infer_input_structure(
         audit_preview,
@@ -348,6 +525,14 @@ def get_sandbox_id() -> str:
 # 1. CLOUDFLARE R2 -> LOCAL SSD ADAPTER CACHE
 # ==============================================================================
 
+def _has_r2_credentials() -> bool:
+    return bool(
+        os.environ.get("R2_ACCOUNT_ID", "").strip()
+        and os.environ.get("R2_ACCESS_KEY_ID", "").strip()
+        and os.environ.get("R2_SECRET_ACCESS_KEY", "").strip()
+    )
+
+
 def _make_r2_client() -> tuple[Any, str]:
     import boto3
     from botocore.config import Config
@@ -377,6 +562,26 @@ def _make_r2_client() -> tuple[Any, str]:
     return s3, bucket
 
 
+def _download_r2_object_maybe_split(s3: Any, bucket: str, key: str) -> bytes:
+    """Download an R2 object, transparently falling back to `.part0`, `.part1`, ... if split (>300 MiB)."""
+    clean_key = key.lstrip("/")
+    try:
+        return s3.get_object(Bucket=bucket, Key=clean_key)["Body"].read()
+    except Exception:
+        parts: list[bytes] = []
+        idx = 0
+        while idx < 32:
+            try:
+                chunk = s3.get_object(Bucket=bucket, Key=f"{clean_key}.part{idx}")["Body"].read()
+                parts.append(chunk)
+                idx += 1
+            except Exception:
+                if idx == 0:
+                    raise
+                break
+        return b"".join(parts)
+
+
 def _safe_extract_tar(raw_bytes: bytes, dest_dir: Path) -> None:
     dest_resolved = dest_dir.resolve()
     with tarfile.open(fileobj=io.BytesIO(raw_bytes), mode="r:*") as tf:
@@ -403,6 +608,180 @@ def _safe_extract_zip(raw_bytes: bytes, dest_dir: Path) -> None:
             target.write_bytes(zf.read(info))
 
 
+def _evict_lru_adapters_if_needed(root: Path, protected: Path) -> None:
+    """Keep unpacked local SSD adapter cache bounded on compact 60GB disks."""
+    try:
+        max_cached = int(os.environ.get("PROSODE_MAX_CACHED_ADAPTERS", "60"))
+    except ValueError:
+        max_cached = 60
+    if max_cached <= 0 or not root.is_dir():
+        return
+    try:
+        entries: list[tuple[float, Path]] = []
+        prot_resolved = protected.resolve()
+        for voice_dir in root.iterdir():
+            if not voice_dir.is_dir():
+                continue
+            for sub in voice_dir.iterdir():
+                if not sub.is_dir() or sub.name.startswith(".tmp_"):
+                    continue
+                if sub.resolve() == prot_resolved:
+                    continue
+                marker = sub / ".last_used"
+                try:
+                    ts = marker.stat().st_mtime if marker.is_file() else sub.stat().st_mtime
+                except OSError:
+                    ts = 0.0
+                entries.append((ts, sub))
+        # Keep (max_cached - 1) oldest entries alongside `protected`
+        overflow = len(entries) - max(1, max_cached - 1)
+        if overflow > 0:
+            entries.sort(key=lambda item: item[0])
+            for _, victim in entries[:overflow]:
+                shutil.rmtree(victim, ignore_errors=True)
+    except Exception:
+        pass
+
+
+def _parallel_hf_download_heavy(repo_id: str, out_dir: Path, hf_tok: str | None, max_workers: int = 24) -> str:
+    """Download a multi-shard HF repo via pure-C `curl | dd` HTTP/2 Range-GET pipelines.
+
+    Eliminates Python GIL / in-process TLS ceiling (~346 MB/s -> up to 2.17 GB/s on fast 25 Gbps
+    Daytona RTX PRO 6000 hosts, while keeping concurrency tuned at 24 streams to avoid TCP collapse
+    on capped 400-600 MB/s nodes). Automatically falls back to `urllib` if `curl`/`dd` are unavailable.
+    """
+    import concurrent.futures
+    from huggingface_hub import snapshot_download
+
+    os.environ["HF_HUB_DISABLE_XET"] = "1"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    snapshot_download(
+        repo_id,
+        local_dir=str(out_dir),
+        token=hf_tok,
+        allow_patterns=["*.json", "vocab.json", "merges.txt", "tokenizer*"],
+        max_workers=8,
+    )
+    idx_file = out_dir / "model.safetensors.index.json"
+    if not idx_file.is_file():
+        return snapshot_download(
+            repo_id,
+            local_dir=str(out_dir),
+            token=hf_tok,
+            allow_patterns=["*.safetensors", "*.json", "tokenizer*", "vocab*", "merges*"],
+            max_workers=16,
+        )
+    idx_data = json.loads(idx_file.read_text(encoding="utf-8"))
+    shard_names = sorted(set((idx_data.get("weight_map") or {}).values()))
+    hdrs = {"Authorization": f"Bearer {hf_tok}"} if hf_tok else {}
+
+    def _resolve_shard(sname: str) -> tuple[str, str, int]:
+        u = f"https://huggingface.co/{repo_id}/resolve/main/{sname}"
+        req = urllib.request.Request(u, headers=hdrs, method="HEAD")
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            return sname, resp.geturl(), int(resp.headers.get("Content-Length", 0))
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=min(16, max(1, len(shard_names)))) as ex:
+        shard_meta = list(ex.map(_resolve_shard, shard_names))
+
+    # Sort largest shards first so the 3.65 GB shard finishes with minimal tail latency
+    shard_meta.sort(key=lambda item: item[2], reverse=True)
+    eff_workers = int(os.environ.get("PROSODE_HEAVY_DL_WORKERS", str(max_workers)) or max_workers)
+    use_curl = bool(shutil.which("curl") and shutil.which("dd") and shutil.which("bash"))
+
+    if use_curl:
+        tasks: list[tuple[str, Path, int, int]] = []
+        for sname, cdn_url, sz in shard_meta:
+            fp = out_dir / sname
+            if fp.is_file() and fp.stat().st_size == sz and sz > 0:
+                continue
+            with open(fp, "wb") as f:
+                f.truncate(sz)
+            n_splits = 3 if sz > 3_000_000_000 else (2 if sz > 1_000_000_000 else 1)
+            part_sz = (sz + n_splits - 1) // n_splits
+            for i in range(n_splits):
+                s = i * part_sz
+                if s >= sz:
+                    break
+                e = min(sz - 1, s + part_sz - 1)
+                tasks.append((cdn_url, fp, s, e))
+
+        def _dl_range_curl(t: tuple[str, Path, int, int]) -> int:
+            cdn_url, fp, start, end = t
+            expected = end - start + 1
+            bash_script = (
+                'set -o pipefail; '
+                'curl -sS --fail --connect-timeout 15 --max-time 300 '
+                '-w "%{stderr}%{size_download}" '
+                f'-r {start}-{end} "$1" '
+                f'| dd of="$2" bs=4M oflag=seek_bytes seek={start} conv=notrunc status=none'
+            )
+            for attempt in range(4):
+                proc = subprocess.run(
+                    ["bash", "-c", bash_script, "_", cdn_url, str(fp)],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.PIPE,
+                    timeout=320,
+                )
+                stderr_txt = (proc.stderr or b"").decode("utf-8", "ignore").strip()
+                got_bytes = 0
+                if stderr_txt:
+                    last_tok = stderr_txt.splitlines()[-1].strip()
+                    if last_tok.isdigit():
+                        got_bytes = int(last_tok)
+                if proc.returncode == 0 and got_bytes == expected:
+                    return expected
+                if attempt == 3:
+                    raise RuntimeError(
+                        f"curl|dd failed {fp.name} {start}-{end}: rc={proc.returncode} "
+                        f"got={got_bytes}/{expected} err={stderr_txt[:200]}"
+                    )
+                time.sleep(1.0 * (attempt + 1))
+            return 0
+
+        if tasks:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, eff_workers)) as ex:
+                sum(ex.map(_dl_range_curl, tasks))
+    else:
+        chunk_bytes = 32 * 1024 * 1024
+        py_tasks: list[tuple[str, Path, int, int]] = []
+        for sname, cdn_url, sz in shard_meta:
+            fp = out_dir / sname
+            if fp.is_file() and fp.stat().st_size == sz and sz > 0:
+                continue
+            with open(fp, "wb") as f:
+                f.truncate(sz)
+            for start in range(0, sz, chunk_bytes):
+                py_tasks.append((cdn_url, fp, start, min(sz - 1, start + chunk_bytes - 1)))
+
+        def _dl_chunk(t: tuple[str, Path, int, int]) -> int:
+            cdn_url, fp, start, end = t
+            for attempt in range(4):
+                try:
+                    req = urllib.request.Request(cdn_url, headers={"Range": f"bytes={start}-{end}"})
+                    with urllib.request.urlopen(req, timeout=60) as resp:
+                        buf = resp.read()
+                    if len(buf) != (end - start + 1):
+                        raise OSError(f"Short read {len(buf)} != {end - start + 1}")
+                    fd = os.open(str(fp), os.O_WRONLY)
+                    try:
+                        os.pwrite(fd, buf, start)
+                    finally:
+                        os.close(fd)
+                    return len(buf)
+                except Exception:
+                    if attempt == 3:
+                        raise
+                    time.sleep(1.2 * (attempt + 1))
+            return 0
+
+        if py_tasks:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=48) as ex:
+                sum(ex.map(_dl_chunk, py_tasks))
+    shutil.rmtree(out_dir / ".cache", ignore_errors=True)
+    return str(out_dir)
+
+
 def download_adapter_to_ssd(
     voice_id: str,
     adapter_key: str,
@@ -418,6 +797,10 @@ def download_adapter_to_ssd(
     target_dir = root / safe_vid / key_hash
 
     if (target_dir / "adapter_config.json").is_file() and (target_dir / "adapter_model.safetensors").is_file():
+        try:
+            (target_dir / ".last_used").touch()
+        except OSError:
+            pass
         return target_dir, 0.0
 
     # Local path passthrough (handy for local smoke testing)
@@ -486,6 +869,11 @@ def download_adapter_to_ssd(
             shutil.rmtree(target_dir, ignore_errors=True)
         target_dir.parent.mkdir(parents=True, exist_ok=True)
         shutil.move(str(staging), str(target_dir))
+        try:
+            (target_dir / ".last_used").touch()
+        except OSError:
+            pass
+        _evict_lru_adapters_if_needed(root, target_dir)
     finally:
         if staging.exists():
             shutil.rmtree(staging, ignore_errors=True)
@@ -502,9 +890,14 @@ class DaytonaInferenceEngine:
     """Multi-LoRA GPU inference engine enforcing Law 1, Law 4 (damp=0.0), 32k context & K=2 guards."""
 
     def __init__(self, base_model: str | None = None, preferred_backend: str | None = None) -> None:
-        self.base_model = validate_pure_base_model(
-            base_model or os.environ.get("PROSODE_BASE_MODEL", DEFAULT_BASE_MODEL)
+        raw_base = (base_model or os.environ.get("PROSODE_BASE_MODEL", DEFAULT_BASE_MODEL)).strip()
+        self.heavy_mode = (
+            os.environ.get("PROSODE_HEAVY_MODE", "false").strip().lower() in ("1", "true", "yes")
+            or "prosode-heavy" in raw_base.lower()
+            or "35b-a3b" in raw_base.lower()
         )
+        self.base_model = raw_base if self.heavy_mode else validate_pure_base_model(raw_base)
+        self._think_end_id: int | None = None
         self.preferred_backend = (
             preferred_backend or os.environ.get("PROSODE_INFER_BACKEND", "auto")
         ).strip().lower()
@@ -521,6 +914,7 @@ class DaytonaInferenceEngine:
         self._loaded_peft_adapters: set[str] = set()
         self._served_requests = 0
         self._startup_ms: float | None = None
+        self.max_model_len: int = MAX_MODEL_LEN
         # llama.cpp backend: a running llama-server with the 4-bit base model and voices as GGUF LoRAs
         self.llamacpp_url = os.environ.get("PROSODE_LLAMACPP_URL", "http://127.0.0.1:8080").rstrip("/")
         self._llamacpp_lora_ids: dict[str, int] = {}
@@ -546,6 +940,9 @@ class DaytonaInferenceEngine:
         self._mnli_lock = asyncio.Lock()
         self._mnli_failed = False
         self._engine_dead = False
+        self._load_error: str | None = None
+        self.humanbase_active: bool = False
+        self.humanbase_r2_key: str | None = None
 
     @property
     def ready(self) -> bool:
@@ -561,6 +958,11 @@ class DaytonaInferenceEngine:
         if self.backend == "llamacpp":
             return True
         return self.backend == "transformers" and self.hf_model is not None
+
+    def _budget_new_tokens(self, max_tokens: int) -> int:
+        if self.backend == "llamacpp":
+            return min(int(max_tokens), max(1, self.max_model_len // 2))
+        return int(max_tokens)
 
     @staticmethod
     def _is_fatal_engine_error(exc: BaseException) -> bool:
@@ -626,7 +1028,12 @@ class DaytonaInferenceEngine:
             if self.ready:
                 self.trigger_nli_background_load()
                 return
-            await asyncio.to_thread(self._load_sync)
+            try:
+                await asyncio.to_thread(self._load_sync)
+                self._load_error = None
+            except Exception as exc:
+                self._load_error = f"{type(exc).__name__}: {exc}"[:400]
+                raise
         self.trigger_nli_background_load()
 
     async def _ensure_nli_loaded(self) -> None:
@@ -787,18 +1194,22 @@ class DaytonaInferenceEngine:
                     units.append(ch)
                 if start + 90 >= len(words):
                     break
-        hyp_low = hypothesis.lower()
+        hyp_low = _cleanroom_mod._split_cjk_latin_boundaries(hypothesis or "").lower()
         hyp_tokens = {
             w
             for w in re.findall(r"[^\W_]+(?:[-'_/][^\W_]+)*", hyp_low)
             if len(w) >= 3
         }
+        if is_cjk_heavy(hyp_low):
+            for run in re.findall(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff]{2,}", hyp_low):
+                for j in range(len(run) - 1):
+                    hyp_tokens.add(run[j : j + 2])
         hyp_nums = set(re.findall(r"\d+(?:[.,]\d+)*", hyp_low))
         if not hyp_tokens:
             return " ".join(words[:max_premise_words])
         scored: list[tuple[int, int, str]] = []
         for idx, unit in enumerate(units):
-            u_low = unit.lower()
+            u_low = _cleanroom_mod._split_cjk_latin_boundaries(unit).lower()
             overlap = sum(2 if ("-" in tok or "_" in tok or "/" in tok) else 1 for tok in hyp_tokens if tok in u_low)
             overlap += sum(3 for n in hyp_nums if n in u_low)
             scored.append((overlap, -idx, unit))
@@ -824,6 +1235,7 @@ class DaytonaInferenceEngine:
         source_text: str,
         candidates: list[str],
         glossary: dict[str, str] | list[str] | str | None = None,
+        prefer_strong_nli: bool = False,
     ) -> list[dict[str, Any]] | None:
         """Score all K candidates in GPU-batched forward pass(es) against source_text (+ glossary)."""
         if not candidates or not (source_text or "").strip():
@@ -831,18 +1243,24 @@ class DaytonaInferenceEngine:
         non_en = is_likely_non_english(source_text)
         nli_id_low = str(self.nli_model_id or "").lower()
         primary_is_multilingual = any(tag in nli_id_low for tag in ("mdeberta", "xnli", "multilingual"))
-        if non_en and not primary_is_multilingual:
-            if not self.mnli_ready:
-                return None
+        if (non_en or prefer_strong_nli) and not primary_is_multilingual and self.mnli_ready:
             active_model = self.mnli_model
             active_tok = self.mnli_tokenizer
             active_label_map = self._mnli_label_map
+        elif non_en and not primary_is_multilingual:
+            return None
         else:
             if not self.nli_ready:
-                return None
-            active_model = self.nli_model
-            active_tok = self.nli_tokenizer
-            active_label_map = self._nli_label_map
+                if self.mnli_ready:
+                    active_model = self.mnli_model
+                    active_tok = self.mnli_tokenizer
+                    active_label_map = self._mnli_label_map
+                else:
+                    return None
+            else:
+                active_model = self.nli_model
+                active_tok = self.nli_tokenizer
+                active_label_map = self._nli_label_map
         try:
             import torch
             import torch.nn.functional as F
@@ -862,7 +1280,7 @@ class DaytonaInferenceEngine:
                 if not cleaned:
                     slices.append((len(pairs), 0, None, []))
                     continue
-                sents = split_sentences(cleaned)
+                sents = [s for s in split_sentences(cleaned) if re.search(r"[^\W\d_]", s)]
                 if not sents:
                     sents = [cleaned]
                 # Score up to 24 sentences per candidate (evenly sampled across long docs)
@@ -888,6 +1306,20 @@ class DaytonaInferenceEngine:
                             if sp not in seen_units and extra_clauses < 12:
                                 seen_units.add(sp)
                                 eval_units.append((sp, None))
+                                extra_clauses += 1
+                    # Also check trailing conjunctive action clauses (e.g. "... and fixed a few bugs with the old tool")
+                    # so tacked-on invented claims don't hide inside an otherwise-entailed compound sentence.
+                    if extra_clauses < 12:
+                        conj_m = re.search(
+                            r"(?:,?\s+and\s+)((?:fixed|added|removed|built|changed|updated|migrated|shipped|rewrote|dropped|cut|cleaned|improved|resolved|patched|rebuilt|created|launched|replaced|upgraded|reduced|increased)\b.+)$",
+                            s,
+                            flags=re.IGNORECASE,
+                        )
+                        if conj_m:
+                            conj_clause = conj_m.group(1).strip()
+                            if len(conj_clause.split()) >= 4 and conj_clause not in seen_units:
+                                seen_units.add(conj_clause)
+                                eval_units.append((conj_clause, None))
                                 extra_clauses += 1
                 s_start = len(pairs)
                 unit_orig_indices: list[int | None] = []
@@ -1000,15 +1432,19 @@ class DaytonaInferenceEngine:
             return (premise or "").strip()
         if len(units) == 1:
             return units[0]
-        hyp_low = (hypothesis or "").lower()
+        hyp_low = _cleanroom_mod._split_cjk_latin_boundaries(hypothesis or "").lower()
         hyp_tokens = {
             w for w in re.findall(r"[^\W_]+(?:[-'_/][^\W_]+)*", hyp_low) if len(w) >= 3
         }
+        if is_cjk_heavy(hyp_low):
+            for run in re.findall(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff]{2,}", hyp_low):
+                for j in range(len(run) - 1):
+                    hyp_tokens.add(run[j : j + 2])
         hyp_nums = set(re.findall(r"\d+(?:[.,]\d+)*", hyp_low))
         best_u = units[0]
         best_score = (-1.0, 0)
         for idx, u in enumerate(units):
-            u_low = u.lower()
+            u_low = _cleanroom_mod._split_cjk_latin_boundaries(u).lower()
             ov = sum(2.0 if ("-" in tok or "_" in tok or "/" in tok) else 1.0 for tok in hyp_tokens if tok in u_low)
             ov += sum(3.0 for n in hyp_nums if n in u_low)
             # Normalize slightly so a giant run-on line doesn't always beat a tight exact match
@@ -1025,6 +1461,7 @@ class DaytonaInferenceEngine:
         source_text: str,
         draft_text: str,
         glossary: dict[str, str] | list[str] | str | None = None,
+        context: str | None = None,
         prefer_strong_nli: bool = False,
     ) -> dict[str, Any] | None:
         """Run fast bidirectional per-sentence NLI audit on the winning draft (~15-30ms on H100).
@@ -1067,7 +1504,7 @@ class DaytonaInferenceEngine:
             if glossary_txt:
                 full_premise = f"{full_premise}\n{glossary_txt}"
 
-            sents = split_sentences(cleaned)
+            sents = [s for s in split_sentences(cleaned) if re.search(r"[^\W\d_]", s)]
             if not sents:
                 sents = [cleaned]
             if len(sents) > 24:
@@ -1139,13 +1576,24 @@ class DaytonaInferenceEngine:
 
                     status = "grounded"
                     reason = None
+                    greet_pen, _ = detect_unprompted_email_greeting_bleed(
+                        s_txt,
+                        source_text=premise,
+                        context=context or "",
+                    )
                     if fwd_con >= 0.45:
                         status = "contradiction"
                         reason = "contradiction"
+                    elif greet_pen > 0:
+                        status = "unsupported"
+                        reason = "unprompted_greeting"
                     elif mod_esc:
                         status = "drift"
                         reason = "modality_shift"
                     elif (not lex_ok) and s_wc >= 5 and fwd_ent < 0.36:
+                        status = "unsupported"
+                        reason = "unsupported_claim"
+                    elif (not lex_ok) and s_wc >= 3 and fwd_ent < 0.15 and rev_ent < 0.15:
                         status = "unsupported"
                         reason = "unsupported_claim"
                     elif rev_con >= 0.55 and (not lex_ok):
@@ -1185,6 +1633,7 @@ class DaytonaInferenceEngine:
         source_text: str,
         draft_text: str,
         glossary: dict[str, str] | list[str] | str | None = None,
+        context: str | None = None,
         prefer_strong_nli: bool = False,
     ) -> dict[str, Any] | None:
         if not self.enable_nli_guard or not (source_text or "").strip() or not (draft_text or "").strip():
@@ -1200,8 +1649,299 @@ class DaytonaInferenceEngine:
             source_text=source_text,
             draft_text=draft_text,
             glossary=glossary,
+            context=context,
             prefer_strong_nli=prefer_strong_nli,
         )
+
+    async def _maybe_promote_non_contradicted_runner_up(
+        self,
+        *,
+        selected: dict[str, Any],
+        winner_text: str,
+        winner_faithfulness: dict[str, Any],
+        winner_guards: dict[str, Any],
+        winner_bidir: dict[str, Any],
+        audit_source: str,
+        glossary: dict[str, str] | list[str] | str | None = None,
+        context: str | None = None,
+        strict: bool = False,
+        prefer_strong_nli: bool = False,
+    ) -> tuple[str, dict[str, Any], dict[str, Any], dict[str, Any], bool]:
+        """If post-selection bidirectional sentence_audit flags a contradiction on the winner,
+        audit up to the top 4 non-bad runner-ups and promote the lowest-cost clean candidate
+        with ZERO sentence-level contradictions before returning the response.
+        """
+        win_drift = winner_bidir.get("drift_sentences") or []
+        if not any(r.get("status") == "contradiction" for r in win_drift):
+            return winner_text, winner_faithfulness, winner_guards, winner_bidir, False
+
+        all_scores = list(selected.get("all_scores") or [])
+        chosen_idx = selected.get("chosen_index")
+        win_recall = float(winner_faithfulness.get("anchor_recall", 1.0))
+        win_norm = re.sub(r"\s+", " ", (winner_text or "").strip().lower())
+
+        runner_ups = [
+            item for item in all_scores
+            if (chosen_idx is None or item.get("index") != chosen_idx)
+            and str(item.get("text") or "").strip()
+        ]
+        runner_ups.sort(key=lambda it: (float(it.get("cost", 0.0)), int(it.get("index", 0))))
+
+        checked = 0
+        for item in runner_ups:
+            if checked >= 4:
+                break
+            cand_txt = str(item.get("text") or "").strip()
+            if re.sub(r"\s+", " ", cand_txt.lower()) == win_norm:
+                continue
+            raw_fa = item.get("faithfulness")
+            fa_sum = _faithfulness_summary(raw_fa) if isinstance(raw_fa, dict) and "anchor_recall" in raw_fa else None
+            viols = list(item.get("violations") or [])
+            if self._is_bad_runner_up(item, fa_sum, viols, strict=strict):
+                continue
+            if isinstance(fa_sum, dict) and float(fa_sum.get("anchor_recall", 1.0)) + 1e-6 < win_recall - 0.05:
+                continue
+            checked += 1
+            cand_bidir = await self._audit_winner_sentences_bidirectional(
+                source_text=audit_source,
+                draft_text=cand_txt,
+                glossary=glossary,
+                context=context,
+                prefer_strong_nli=prefer_strong_nli,
+            )
+            if cand_bidir is None:
+                continue
+            c_drift = cand_bidir.get("drift_sentences") or []
+            if any(r.get("status") == "contradiction" for r in c_drift):
+                continue
+            if strict and any(r.get("status") == "unsupported" for r in c_drift):
+                continue
+
+            new_fa = dict(fa_sum) if isinstance(fa_sum, dict) else dict(winner_faithfulness)
+            new_guards = dict(winner_guards)
+            new_guards["cost"] = round(float(item.get("cost", 0.0)), 4)
+            new_guards["violations"] = viols
+            new_guards["passed_all"] = bool(item.get("passed_all", False))
+            new_guards["contradiction_swap_applied"] = True
+            if item.get("nli_entailment") is not None:
+                new_guards["nli_entailment"] = item["nli_entailment"]
+            if item.get("nli_contradiction") is not None:
+                new_guards["nli_contradiction"] = item["nli_contradiction"]
+            selected["chosen_index"] = item.get("index")
+            return cand_txt, new_fa, new_guards, cand_bidir, True
+
+        return winner_text, winner_faithfulness, winner_guards, winner_bidir, False
+
+    def _resolve_baked_humanbase_dir(self, hb_key: str) -> Path | None:
+        if not hb_key or self.base_model != DEFAULT_BASE_MODEL:
+            return None
+        for env_key, default_p in (
+            ("PROSODE_BAKED_MODEL_DIR", "/opt/prosode_humanbase_v2_fp8"),
+            ("PROSODE_HUMANBASE_MERGED_DIR", "/tmp/prosode_humanbase_v2"),
+        ):
+            raw_p = os.environ.get(env_key, default_p).strip()
+            if not raw_p:
+                continue
+            cand = Path(raw_p)
+            marker = cand / ".prosode_hb_key"
+            if (
+                marker.is_file()
+                and marker.read_text(encoding="utf-8").strip() == hb_key
+                and (cand / "config.json").is_file()
+            ):
+                return cand
+        return None
+
+    def _maybe_prepare_humanbase_merged_dir(
+        self,
+        base_model_path: str,
+        pre_extracted_lora_dir: Path | None = None,
+    ) -> str:
+        """Download Stage-0 non-news HumanBase LoRA from R2 (if configured & present) and merge ONCE
+        into `/tmp/prosode_humanbase_v2` inside an isolated subprocess so 100% GPU VRAM is reclaimed
+        before vLLM `EngineCore` initializes.
+
+        Zero-latency fast path: if a pre-baked HumanBase directory (e.g. `/opt/prosode_humanbase_v2_fp8`)
+        is present in the snapshot with a matching `.prosode_hb_key`, reuses it directly in 0ms!
+        """
+        hb_key = os.environ.get("PROSODE_HUMANBASE_R2_KEY", DEFAULT_HUMANBASE_R2_KEY).strip()
+        if self.heavy_mode or not hb_key or self.base_model != DEFAULT_BASE_MODEL:
+            return base_model_path
+        baked = self._resolve_baked_humanbase_dir(hb_key)
+        if baked is not None:
+            self.humanbase_active = True
+            self.humanbase_r2_key = hb_key
+            print(f"[{SERVICE_NAME}] Reusing pre-baked HumanBase dir: {baked}", flush=True)
+            return str(baked)
+        if not _has_r2_credentials():
+            return base_model_path
+        merged_dir = Path(os.environ.get("PROSODE_HUMANBASE_MERGED_DIR", "/tmp/prosode_humanbase_v2"))
+        marker = merged_dir / ".prosode_hb_key"
+        try:
+
+            lora_dir = merged_dir.parent / "prosode_humanbase_lora"
+            if (
+                pre_extracted_lora_dir is not None
+                and (pre_extracted_lora_dir / "adapter_config.json").is_file()
+                and (pre_extracted_lora_dir / "adapter_model.safetensors").is_file()
+            ):
+                lora_dir = pre_extracted_lora_dir
+                print(f"[{SERVICE_NAME}] Using overlapped HumanBase R2:{hb_key} from {lora_dir}; merging in subprocess...", flush=True)
+            else:
+                s3, bucket = _make_r2_client()
+                t0 = time.perf_counter()
+                raw = _download_r2_object_maybe_split(s3, bucket, hb_key)
+                if lora_dir.exists():
+                    shutil.rmtree(lora_dir, ignore_errors=True)
+                lora_dir.mkdir(parents=True, exist_ok=True)
+                with tarfile.open(fileobj=io.BytesIO(raw), mode="r:gz") as tf:
+                    tf.extractall(lora_dir)
+                dl_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+                print(f"[{SERVICE_NAME}] Downloaded HumanBase R2:{hb_key} ({len(raw)/1e6:.1f} MB) in {dl_ms}ms; merging in subprocess...", flush=True)
+
+            # Merge in isolated child process so PyTorch's CUDA caching allocator never fragments vLLM startup VRAM.
+            # Streaming shard-by-shard GPU safetensors merge keeps peak host RAM ~5.5 GiB (safe on 24 GiB containers)
+            # and runs ~4x faster than instantiating full AutoModel + PeftModel + save_pretrained().
+            merge_code = (
+                "import gc, json, math, os, shutil, sys, torch\n"
+                "from pathlib import Path\n"
+                "from safetensors import safe_open\n"
+                "from safetensors.torch import load_file, save_file\n"
+                "base_p, lora_p, out_p = Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3])\n"
+                "out_p_tmp = out_p.parent / (out_p.name + '.tmp')\n"
+                "if out_p_tmp.exists(): shutil.rmtree(out_p_tmp, ignore_errors=True)\n"
+                "out_p_tmp.mkdir(parents=True, exist_ok=True)\n"
+                "cfg_file = lora_p / 'adapter_config.json'\n"
+                "wt_file = lora_p / 'adapter_model.safetensors'\n"
+                "cfg = json.loads(cfg_file.read_text(encoding='utf-8'))\n"
+                "can_stream = (\n"
+                "    str(cfg.get('peft_type', '')).upper() == 'LORA'\n"
+                "    and wt_file.is_file()\n"
+                "    and not cfg.get('use_dora')\n"
+                "    and not cfg.get('fan_in_fan_out')\n"
+                "    and not cfg.get('modules_to_save')\n"
+                "    and not cfg.get('rank_pattern')\n"
+                "    and not cfg.get('alpha_pattern')\n"
+                "    and not cfg.get('lora_bias')\n"
+                "    and str(cfg.get('bias') or 'none').lower() == 'none'\n"
+                ")\n"
+                "shards = sorted(p.name for p in base_p.iterdir() if p.is_file() and p.name.endswith('.safetensors'))\n"
+                "if can_stream and shards:\n"
+                "    dev = 'cuda:0' if torch.cuda.is_available() else 'cpu'\n"
+                "    r = float(cfg['r'])\n"
+                "    alpha = float(cfg['lora_alpha'])\n"
+                "    scale = alpha / (math.sqrt(r) if cfg.get('use_rslora') else r)\n"
+                "    lora_sd = load_file(str(wt_file), device=dev)\n"
+                "    pairs = {}\n"
+                "    for k in list(lora_sd.keys()):\n"
+                "        if k.endswith('.lora_A.weight'):\n"
+                "            pfx = k[:-len('.lora_A.weight')]\n"
+                "            bk = pfx + '.lora_B.weight'\n"
+                "            if bk not in lora_sd:\n"
+                "                raise RuntimeError(f'Missing lora_B for {k}')\n"
+                "            bk_clean = pfx\n"
+                "            for strip_p in ('base_model.model.', 'base_model.'):\n"
+                "                if bk_clean.startswith(strip_p):\n"
+                "                    bk_clean = bk_clean[len(strip_p):]\n"
+                "                    break\n"
+                "            pairs[bk_clean + '.weight'] = (lora_sd[k], lora_sd[bk])\n"
+                "    for item in base_p.iterdir():\n"
+                "        if item.is_file() and not item.name.endswith('.safetensors'):\n"
+                "            shutil.copy2(str(item), str(out_p_tmp / item.name))\n"
+                "    merged_cnt = 0\n"
+                "    for sname in shards:\n"
+                "        spath = base_p / sname\n"
+                "        with safe_open(str(spath), framework='pt', device='cpu') as sf:\n"
+                "            meta = sf.metadata() or {'format': 'pt'}\n"
+                "        tensors = load_file(str(spath), device='cpu')\n"
+                "        for tk in list(tensors.keys()):\n"
+                "            if tk in pairs:\n"
+                "                a_w, b_w = pairs[tk]\n"
+                "                orig_dtype = tensors[tk].dtype\n"
+                "                w_gpu = tensors[tk].to(device=dev, dtype=torch.float32)\n"
+                "                w_gpu.addmm_(b_w.float(), a_w.float(), beta=1.0, alpha=scale)\n"
+                "                tensors[tk] = w_gpu.to(dtype=orig_dtype).cpu()\n"
+                "                del w_gpu\n"
+                "                merged_cnt += 1\n"
+                "        save_file(tensors, str(out_p_tmp / sname), metadata=meta)\n"
+                "        del tensors\n"
+                "        gc.collect()\n"
+                "        if dev.startswith('cuda'):\n"
+                "            torch.cuda.empty_cache()\n"
+                "    if merged_cnt != len(pairs):\n"
+                "        raise RuntimeError(f'Streaming merge matched {merged_cnt}/{len(pairs)} LoRA tensors')\n"
+                "    if out_p.exists(): shutil.rmtree(out_p, ignore_errors=True)\n"
+                "    out_p_tmp.rename(out_p)\n"
+                "    print(f'STREAM_MERGE_OK shards={len(shards)} merged={merged_cnt} dev={dev}', flush=True)\n"
+                "else:\n"
+                "    try:\n"
+                "        import transformers.integrations.hub_kernels as _hk\n"
+                "        _hk.kernelize = lambda model, *a, **kw: model\n"
+                "    except Exception:\n"
+                "        pass\n"
+                "    try:\n"
+                "        import transformers.modeling_utils as _mu\n"
+                "        _mu.PreTrainedModel.set_use_kernels = lambda s, *a, **kw: None\n"
+                "    except Exception:\n"
+                "        pass\n"
+                "    from transformers import AutoConfig, AutoModelForCausalLM, AutoModelForImageTextToText, AutoTokenizer\n"
+                "    from peft import PeftModel\n"
+                "    cfg_m = AutoConfig.from_pretrained(str(base_p), trust_remote_code=True)\n"
+                "    archs = getattr(cfg_m, 'architectures', None) or []\n"
+                "    cls = AutoModelForImageTextToText if any('ConditionalGeneration' in a or 'ImageTextToText' in a for a in archs) else AutoModelForCausalLM\n"
+                "    mdl = cls.from_pretrained(str(base_p), dtype=torch.bfloat16, device_map='auto', trust_remote_code=True)\n"
+                "    mdl = PeftModel.from_pretrained(mdl, str(lora_p)).merge_and_unload()\n"
+                "    mdl.save_pretrained(str(out_p_tmp), safe_serialization=True)\n"
+                "    AutoTokenizer.from_pretrained(str(base_p), trust_remote_code=True).save_pretrained(str(out_p_tmp))\n"
+                "    if out_p.exists(): shutil.rmtree(out_p, ignore_errors=True)\n"
+                "    out_p_tmp.rename(out_p)\n"
+                "    print('PEFT_MERGE_OK', flush=True)\n"
+            )
+            t_m = time.perf_counter()
+            proc = subprocess.run(
+                [sys.executable, "-c", merge_code, base_model_path, str(lora_dir), str(merged_dir)],
+                capture_output=True,
+                text=True,
+                env=os.environ.copy(),
+                timeout=240,
+            )
+            if proc.returncode != 0:
+                raise RuntimeError(f"merge subprocess rc={proc.returncode}: {(proc.stderr or proc.stdout)[-400:]}")
+            marker.write_text(hb_key, encoding="utf-8")
+            self.humanbase_active = True
+            self.humanbase_r2_key = hb_key
+            merge_note = (proc.stdout or "").strip().splitlines()[-1] if (proc.stdout or "").strip() else "ok"
+            print(
+                f"[{SERVICE_NAME}] HumanBase merged -> {merged_dir} in {round(time.perf_counter() - t_m, 1)}s ({merge_note})",
+                flush=True,
+            )
+            # Reclaim 19.3 GB of unmerged base .safetensors blobs in HF cache on small-SSD sandboxes
+            # (leaving tokenizer/config JSON files untouched; restarts reuse merged_dir via .prosode_hb_key).
+            reclaim_base = os.environ.get("PROSODE_RECLAIM_BASE_AFTER_MERGE", "true").strip().lower() in ("1", "true", "yes")
+            if reclaim_base and base_model_path != str(merged_dir):
+                try:
+                    bp = Path(base_model_path)
+                    if bp.is_dir() and any(str(bp).startswith(p) for p in ("/opt/hf_cache", "/root/.cache/huggingface")):
+                        reclaimed_bytes = 0
+                        for sf in bp.glob("*.safetensors"):
+                            real_p = sf.resolve()
+                            if real_p.is_file() and real_p != sf:
+                                reclaimed_bytes += real_p.stat().st_size
+                                real_p.unlink(missing_ok=True)
+                            sf.unlink(missing_ok=True)
+                        if lora_dir.exists():
+                            shutil.rmtree(lora_dir, ignore_errors=True)
+                        if reclaimed_bytes > 0:
+                            print(
+                                f"[{SERVICE_NAME}] Reclaimed {reclaimed_bytes / 1e9:.2f} GB unmerged base shards after HumanBase merge",
+                                flush=True,
+                            )
+                except Exception as r_exc:
+                    print(f"[{SERVICE_NAME}] Base shard reclaim skipped: {r_exc}", flush=True)
+            return str(merged_dir)
+        except Exception as exc:
+            print(f"[{SERVICE_NAME}] HumanBase merge skipped ({hb_key}): {exc}", flush=True)
+            return base_model_path
 
     async def _score_candidates_nli(
         self,
@@ -1209,21 +1949,23 @@ class DaytonaInferenceEngine:
         source_text: str,
         candidates: list[str],
         glossary: dict[str, str] | list[str] | str | None = None,
+        prefer_strong_nli: bool = False,
     ) -> list[dict[str, Any]] | None:
         if not self.enable_nli_guard or not candidates:
             return None
         non_en = is_likely_non_english(source_text)
         nli_id_low = str(self.nli_model_id or "").lower()
         primary_is_multilingual = any(tag in nli_id_low for tag in ("mdeberta", "xnli", "multilingual"))
-        if non_en and not primary_is_multilingual:
+        if (non_en or prefer_strong_nli) and not primary_is_multilingual:
             if not self.mnli_ready and not self._mnli_failed:
                 try:
                     await asyncio.wait_for(self._ensure_mnli_loaded(), timeout=25.0)
                 except Exception:
-                    return None
-            if not self.mnli_ready:
+                    if non_en:
+                        return None
+            if non_en and not self.mnli_ready:
                 return None
-        else:
+        if not (non_en or (prefer_strong_nli and self.mnli_ready)):
             if self._nli_failed:
                 return None
             if not self.nli_ready:
@@ -1240,6 +1982,7 @@ class DaytonaInferenceEngine:
             source_text=source_text,
             candidates=candidates,
             glossary=glossary,
+            prefer_strong_nli=prefer_strong_nli,
         )
 
     def _load_sync(self) -> None:
@@ -1248,8 +1991,41 @@ class DaytonaInferenceEngine:
         import threading
 
         prefetch_result: dict[str, Any] = {"path": None, "ms": 0.0, "err": None}
+        hb_prefetch_result: dict[str, Any] = {"lora_dir": None, "ms": 0.0, "err": None}
+
+        def _bg_prefetch_humanbase() -> None:
+            hb_key = os.environ.get("PROSODE_HUMANBASE_R2_KEY", DEFAULT_HUMANBASE_R2_KEY).strip()
+            if self.heavy_mode or not hb_key or self.base_model != DEFAULT_BASE_MODEL or not _has_r2_credentials():
+                return
+            if self._resolve_baked_humanbase_dir(hb_key) is not None:
+                return
+            merged_dir = Path(os.environ.get("PROSODE_HUMANBASE_MERGED_DIR", "/tmp/prosode_humanbase_v2"))
+            t_hb = time.perf_counter()
+            try:
+                s3, bucket = _make_r2_client()
+                raw = _download_r2_object_maybe_split(s3, bucket, hb_key)
+                lora_dir = merged_dir.parent / "prosode_humanbase_lora"
+                if lora_dir.exists():
+                    shutil.rmtree(lora_dir, ignore_errors=True)
+                lora_dir.mkdir(parents=True, exist_ok=True)
+                with tarfile.open(fileobj=io.BytesIO(raw), mode="r:gz") as tf:
+                    tf.extractall(lora_dir)
+                hb_prefetch_result["lora_dir"] = lora_dir
+                hb_prefetch_result["ms"] = round((time.perf_counter() - t_hb) * 1000.0, 1)
+                print(
+                    f"[{SERVICE_NAME}] Overlapped HumanBase R2:{hb_key} ({len(raw)/1e6:.1f} MB) ready in {hb_prefetch_result['ms']}ms",
+                    flush=True,
+                )
+            except Exception as exc:
+                hb_prefetch_result["err"] = str(exc)
 
         def _bg_prefetch_model() -> None:
+            # If pre-baked or merged HumanBase dir already exists on NVMe, skip HF network prefetch completely!
+            hb_key = os.environ.get("PROSODE_HUMANBASE_R2_KEY", DEFAULT_HUMANBASE_R2_KEY).strip()
+            baked_dir = self._resolve_baked_humanbase_dir(hb_key)
+            if baked_dir is not None:
+                prefetch_result["path"] = str(baked_dir)
+                return
             if os.environ.get("HF_HUB_OFFLINE", "").strip().lower() in ("1", "true", "yes"):
                 return
             if Path(self.base_model).is_dir():
@@ -1259,12 +2035,12 @@ class DaytonaInferenceEngine:
             try:
                 from huggingface_hub import snapshot_download
 
-                # If snapshot ENTRYPOINT (prosode-infer-v5) is already prefetching base weights in the
-                # background at container boot, wait cleanly for it instead of double-downloading!
+                # If snapshot ENTRYPOINT (prosode-infer-v5/v6) is already prefetching base weights in the
+                # background at container boot, wait cleanly for it (up to 150s) instead of double-downloading!
                 pf_lock = Path("/tmp/prosode_prefetch.lock")
                 pf_done = Path("/tmp/prosode_prefetch.done")
                 if pf_lock.exists() and not pf_done.exists():
-                    wait_deadline = time.perf_counter() + 35.0
+                    wait_deadline = time.perf_counter() + 150.0
                     while pf_lock.exists() and not pf_done.exists() and time.perf_counter() < wait_deadline:
                         time.sleep(0.25)
                 # Check if local cache already contains ALL safetensors shards (zero network needed)
@@ -1280,18 +2056,31 @@ class DaytonaInferenceEngine:
                     if all_present:
                         prefetch_result["path"] = local_dir
                         prefetch_result["ms"] = round((time.perf_counter() - t_pf) * 1000.0, 1)
+                        print(
+                            f"[{SERVICE_NAME}] Reusing ENTRYPOINT prefetched {self.base_model} -> {local_dir} "
+                            f"in {prefetch_result['ms']}ms",
+                            flush=True,
+                        )
                         return
                 except Exception:
                     pass
-                os.environ.setdefault("HF_XET_HIGH_PERFORMANCE", "1")
-                dl_dir = snapshot_download(
-                    self.base_model,
-                    allow_patterns=["*.safetensors", "*.json", "tokenizer*", "vocab*", "merges*"],
-                )
+                hf_tok = os.environ.get("HF_TOKEN", "").strip() or None
+                if self.heavy_mode:
+                    heavy_local_dir = Path(os.environ.get("PROSODE_HEAVY_LOCAL_DIR", "/tmp/prosode_heavy_model"))
+                    dl_dir = _parallel_hf_download_heavy(self.base_model, heavy_local_dir, hf_tok, max_workers=24)
+                else:
+                    if os.environ.get("HF_HUB_DISABLE_XET", "").strip() != "1":
+                        os.environ.setdefault("HF_XET_HIGH_PERFORMANCE", "1")
+                    dl_dir = snapshot_download(
+                        self.base_model,
+                        allow_patterns=["*.safetensors", "*.json", "tokenizer*", "vocab*", "merges*"],
+                        token=hf_tok,
+                        max_workers=16,
+                    )
                 prefetch_result["path"] = dl_dir
                 prefetch_result["ms"] = round((time.perf_counter() - t_pf) * 1000.0, 1)
                 print(
-                    f"[{SERVICE_NAME}] Prefetched {self.base_model} via hf-xet -> {dl_dir} "
+                    f"[{SERVICE_NAME}] Prefetched {self.base_model} -> {dl_dir} "
                     f"in {prefetch_result['ms']}ms",
                     flush=True,
                 )
@@ -1299,9 +2088,12 @@ class DaytonaInferenceEngine:
                 prefetch_result["err"] = str(exc)
 
         prefetch_thread: threading.Thread | None = None
+        hb_prefetch_thread: threading.Thread | None = None
         if self.preferred_backend != "llamacpp":
             prefetch_thread = threading.Thread(target=_bg_prefetch_model, daemon=True)
             prefetch_thread.start()
+            hb_prefetch_thread = threading.Thread(target=_bg_prefetch_humanbase, daemon=True)
+            hb_prefetch_thread.start()
 
         # Container-safe shims (httpx2/brotli & disable Triton kernelize without gcc)
         try:
@@ -1337,15 +2129,29 @@ class DaytonaInferenceEngine:
         from transformers import AutoTokenizer
 
         t0 = time.perf_counter()
+        hf_tok = os.environ.get("HF_TOKEN", "").strip() or None
+        tok_source = str(
+            (
+                None
+                if self.heavy_mode
+                else self._resolve_baked_humanbase_dir(
+                    os.environ.get("PROSODE_HUMANBASE_R2_KEY", DEFAULT_HUMANBASE_R2_KEY).strip()
+                )
+            )
+            or self.base_model
+        )
         try:
             # Prefer baked local tokenizer files first (0.1s, avoids waiting on network)
             self.tokenizer = AutoTokenizer.from_pretrained(
-                self.base_model, trust_remote_code=True, local_files_only=True
+                tok_source, trust_remote_code=True, local_files_only=True
             )
         except Exception:
-            self.tokenizer = AutoTokenizer.from_pretrained(self.base_model, trust_remote_code=True)
+            self.tokenizer = AutoTokenizer.from_pretrained(self.base_model, trust_remote_code=True, token=hf_tok)
         if self.tokenizer.pad_token is None:
             self.tokenizer.pad_token = self.tokenizer.eos_token
+        if self.heavy_mode:
+            tid = self.tokenizer.convert_tokens_to_ids("</think>")
+            self._think_end_id = int(tid) if isinstance(tid, int) and tid >= 0 else None
         # Ban ONLY punctuation (em-dashes, en-dashes, '--', curly quotes) at decode time.
         # Never mid-decode ban English words (which creates syntax holes like 'to into');
         # slop lexicon & frames are filtered cleanly via input pre-cleaning + K-candidate ranking.
@@ -1368,7 +2174,8 @@ class DaytonaInferenceEngine:
             self._startup_ms = round((time.perf_counter() - t0) * 1000.0, 1)
             print(
                 f"[{SERVICE_NAME}] llama.cpp ready url={self.llamacpp_url} "
-                f"voices={sorted(self._llamacpp_lora_ids)} banned_tokens={len(self.logit_bias)}",
+                f"max_model_len={self.max_model_len} voices={sorted(self._llamacpp_lora_ids)} "
+                f"banned_tokens={len(self.logit_bias)}",
                 flush=True,
             )
             return
@@ -1376,37 +2183,61 @@ class DaytonaInferenceEngine:
         use_vllm = self.preferred_backend in ("auto", "vllm")
         if use_vllm:
             try:
-                # Container-safe defaults (no nvcc/deep_gemm needed in runtime Docker images)
+                # Container-safe defaults (no nvcc/deep_gemm needed in runtime Docker images).
+                # Note on vLLM v0.21.0 EngineCore startup: AsyncLLM.__init__ unconditionally uses
+                # EngineCoreClient.make_async_mp_client(...) (in-proc asyncio raises NotImplementedError
+                # in vllm/v1/engine/core_client.py), so VLLM_ENABLE_V1_MULTIPROCESSING=0 only affects
+                # sync LLMEngine. Keep VLLM_WORKER_MULTIPROC_METHOD=spawn for thread-safety inside
+                # uvicorn/asyncio.to_thread, and disable redundant CUDA-graph memory-profiler passes.
                 os.environ.setdefault("VLLM_USE_FLASHINFER_SAMPLER", "0")
                 os.environ.setdefault("VLLM_USE_DEEP_GEMM", "0")
                 os.environ.setdefault("VLLM_WORKER_MULTIPROC_METHOD", "spawn")
+                os.environ.setdefault("VLLM_MEMORY_PROFILER_ESTIMATE_CUDAGRAPHS", "0")
 
                 from vllm import AsyncEngineArgs, AsyncLLMEngine
 
-                # Wait for overlapped hf-xet weight prefetch to finish so EngineCore loads 100% from local NVMe!
+                # Wait for overlapped weight prefetch & HumanBase R2 fetch to finish so EngineCore loads 100% from local NVMe!
                 if prefetch_thread is not None:
-                    prefetch_thread.join(timeout=180.0)
+                    prefetch_thread.join(timeout=420.0 if self.heavy_mode else 180.0)
+                if hb_prefetch_thread is not None:
+                    hb_prefetch_thread.join(timeout=60.0)
                 resolved_model = str(prefetch_result.get("path") or self.base_model)
+                resolved_model = self._maybe_prepare_humanbase_merged_dir(
+                    resolved_model,
+                    pre_extracted_lora_dir=hb_prefetch_result.get("lora_dir"),
+                )
                 arg_fields = {f.name for f in dataclasses.fields(AsyncEngineArgs)}
                 enforce_eager = os.environ.get("VLLM_ENFORCE_EAGER", "false").strip().lower() in (
                     "1", "true", "yes"
                 )
+                vllm_max_model_len = int(
+                    os.environ.get("VLLM_MAX_MODEL_LEN", "6144" if self.heavy_mode else str(MAX_MODEL_LEN))
+                )
+                vllm_max_loras = int(os.environ.get("VLLM_MAX_LORAS", "3" if self.heavy_mode else "12"))
+                vllm_max_lora_rank = int(os.environ.get("VLLM_MAX_LORA_RANK", "64"))
+                vllm_quant = os.environ.get("VLLM_QUANTIZATION", "").strip()
                 engine_kwargs: dict[str, Any] = {
                     "model": resolved_model,
                     "dtype": "bfloat16",
                     "enable_lora": True,
-                    "max_lora_rank": 32,
-                    "max_loras": 16,
-                    "max_model_len": MAX_MODEL_LEN,
+                    "max_lora_rank": vllm_max_lora_rank,
+                    "max_loras": vllm_max_loras,
+                    "max_model_len": vllm_max_model_len,
                     "enable_prefix_caching": True,
                     "trust_remote_code": True,
-                    "gpu_memory_utilization": float(os.environ.get("VLLM_GPU_MEM_UTIL", "0.80")),
+                    "gpu_memory_utilization": float(
+                        os.environ.get("VLLM_GPU_MEM_UTIL", "0.92" if self.heavy_mode else "0.80")
+                    ),
                 }
+                if vllm_quant and "quantization" in arg_fields:
+                    engine_kwargs["quantization"] = vllm_quant
                 if "max_num_seqs" in arg_fields:
-                    engine_kwargs["max_num_seqs"] = int(os.environ.get("VLLM_MAX_NUM_SEQS", "32"))
+                    engine_kwargs["max_num_seqs"] = int(
+                        os.environ.get("VLLM_MAX_NUM_SEQS", "12" if self.heavy_mode else "32")
+                    )
                 if "max_num_batched_tokens" in arg_fields:
                     engine_kwargs["max_num_batched_tokens"] = int(
-                        os.environ.get("VLLM_MAX_NUM_BATCHED_TOKENS", "16384")
+                        os.environ.get("VLLM_MAX_NUM_BATCHED_TOKENS", "4096" if self.heavy_mode else "16384")
                     )
                 if "enable_chunked_prefill" in arg_fields:
                     engine_kwargs["enable_chunked_prefill"] = True
@@ -1425,7 +2256,7 @@ class DaytonaInferenceEngine:
                         engine_kwargs["compilation_config"] = CompilationConfig(
                             mode=0,
                             cudagraph_mode=CUDAGraphMode.FULL_DECODE_ONLY,
-                            cudagraph_capture_sizes=[1, 2, 3, 4, 6, 8],
+                            cudagraph_capture_sizes=[1, 2, 4, 8] if self.heavy_mode else [1, 2, 3, 4, 6, 8],
                         )
                     except Exception:
                         engine_kwargs["enforce_eager"] = False
@@ -1435,8 +2266,9 @@ class DaytonaInferenceEngine:
                 self.backend = "vllm"
                 self._startup_ms = round((time.perf_counter() - t0) * 1000.0, 1)
                 print(
-                    f"[{SERVICE_NAME}] vLLM ready model={self.base_model} max_model_len={MAX_MODEL_LEN} "
-                    f"enforce_eager={enforce_eager} banned_tokens={len(self.logit_bias)} startup_ms={self._startup_ms}",
+                    f"[{SERVICE_NAME}] vLLM ready model={self.base_model} heavy={self.heavy_mode} "
+                    f"max_model_len={vllm_max_model_len} enforce_eager={enforce_eager} "
+                    f"banned_tokens={len(self.logit_bias)} startup_ms={self._startup_ms}",
                     flush=True,
                 )
                 return
@@ -1449,12 +2281,21 @@ class DaytonaInferenceEngine:
         import torch
         from transformers import AutoConfig, AutoModelForCausalLM, AutoModelForImageTextToText
 
-        cfg = AutoConfig.from_pretrained(self.base_model, trust_remote_code=True)
+        if prefetch_thread is not None:
+            prefetch_thread.join(timeout=180.0)
+        if hb_prefetch_thread is not None:
+            hb_prefetch_thread.join(timeout=60.0)
+        resolved_tf_model = str(prefetch_result.get("path") or self.base_model)
+        resolved_tf_model = self._maybe_prepare_humanbase_merged_dir(
+            resolved_tf_model,
+            pre_extracted_lora_dir=hb_prefetch_result.get("lora_dir"),
+        )
+        cfg = AutoConfig.from_pretrained(resolved_tf_model, trust_remote_code=True)
         archs = getattr(cfg, "architectures", None) or []
         is_mm = any("ConditionalGeneration" in a or "ImageTextToText" in a for a in archs)
         cls = AutoModelForImageTextToText if is_mm else AutoModelForCausalLM
         self.hf_model = cls.from_pretrained(
-            self.base_model,
+            resolved_tf_model,
             dtype=torch.bfloat16,
             device_map="auto",
             trust_remote_code=True,
@@ -1462,7 +2303,7 @@ class DaytonaInferenceEngine:
         self.backend = "transformers"
         self._startup_ms = round((time.perf_counter() - t0) * 1000.0, 1)
         print(
-            f"[{SERVICE_NAME}] transformers+PEFT ready model={self.base_model} startup_ms={self._startup_ms}",
+            f"[{SERVICE_NAME}] transformers+PEFT ready model={self.base_model} humanbase={self.humanbase_active} startup_ms={self._startup_ms}",
             flush=True,
         )
 
@@ -1489,6 +2330,7 @@ class DaytonaInferenceEngine:
         min_p: float,
         repetition_penalty: float,
         num_candidates: int,
+        frequency_penalty: float = DEFAULT_DECODE_CONFIG["frequency_penalty"],
         stop_sequences: list[str] | None = None,
     ) -> Any:
         from vllm import SamplingParams
@@ -1500,14 +2342,16 @@ class DaytonaInferenceEngine:
             "repetition_penalty": repetition_penalty,
             "max_tokens": max_tokens,
         }
-        sig = inspect.signature(SamplingParams.__init__)
-        if "stop" in sig.parameters and stop_sequences:
+        sp_fields = _sampling_params_fields(SamplingParams)
+        if "frequency_penalty" in sp_fields and frequency_penalty is not None:
+            kwargs["frequency_penalty"] = float(frequency_penalty)
+        if "stop" in sp_fields and stop_sequences:
             kwargs["stop"] = list(stop_sequences)
-        if "bad_words" in sig.parameters:
+        if "bad_words" in sp_fields:
             kwargs["bad_words"] = ZERO_TELL_PUNCT_BAD_WORDS
-        if "logit_bias" in sig.parameters and self.logit_bias:
+        if "logit_bias" in sp_fields and self.logit_bias:
             kwargs["logit_bias"] = self.logit_bias
-        if "logprobs" in sig.parameters:
+        if "logprobs" in sp_fields:
             kwargs["logprobs"] = 0  # Populates cumulative_logprob for human-zone PPL scoring
         return SamplingParams(**kwargs)
 
@@ -1644,7 +2488,8 @@ class DaytonaInferenceEngine:
         return candidates, in_len, completion_tokens, curv_scores
 
     def _refresh_llamacpp_loras_sync(self, wait_s: float = 0.0) -> None:
-        """Map voice folder names to llama-server LoRA ids (started with --lora <voice>/adapter.gguf)."""
+        """Map voice folder names to llama-server LoRA ids (started with --lora <voice>/adapter.gguf)
+        and read the per-slot context size from GET /props."""
         import httpx
 
         deadline = time.monotonic() + wait_s
@@ -1664,6 +2509,15 @@ class DaytonaInferenceEngine:
             if len(parts) >= 2:
                 ids[parts[-2]] = int(a["id"])
         self._llamacpp_lora_ids = ids
+        try:
+            props_resp = httpx.get(f"{self.llamacpp_url}/props", timeout=5.0)
+            if props_resp.status_code == 200:
+                props = props_resp.json()
+                n_ctx = int((props.get("default_generation_settings") or {}).get("n_ctx") or 0)
+                if n_ctx > 0:
+                    self.max_model_len = min(MAX_MODEL_LEN, n_ctx)
+        except (httpx.HTTPError, ValueError, TypeError, KeyError, AttributeError):
+            pass
 
     def _llamacpp_lora_id(self, adapter_dir: Path) -> int:
         name = Path(adapter_dir).name
@@ -1687,10 +2541,13 @@ class DaytonaInferenceEngine:
         repetition_penalty: float,
         num_candidates: int,
         stop_seqs: list[str] | None,
+        frequency_penalty: float = DEFAULT_DECODE_CONFIG["frequency_penalty"],
         temp_spread: bool = False,
     ) -> tuple[list[str], int, int, list[float] | None]:
         import httpx
 
+        # Always refresh LoRA IDs before dispatch so a restarted llama-server with shifted IDs never routes to the wrong voice
+        await asyncio.to_thread(self._refresh_llamacpp_loras_sync)
         chosen = await asyncio.to_thread(self._llamacpp_lora_id, adapter_dir) if adapter_dir is not None else None
         # Name every loaded voice: llama-server applies all of them at full scale when the list is empty
         lora = [{"id": i, "scale": 1.0 if i == chosen else 0.0} for i in sorted(set(self._llamacpp_lora_ids.values()))]
@@ -1702,12 +2559,13 @@ class DaytonaInferenceEngine:
         )
         payload: dict[str, Any] = {
             "prompt": prompt,
-            "n_predict": max_tokens,
+            "n_predict": self._budget_new_tokens(max_tokens),
             "temperature": temperature,
             "min_p": min_p,
             # Same order as the transformers path: penalty over the whole sequence, then temperature, then min_p
             "repeat_penalty": repetition_penalty,
             "repeat_last_n": 32768,  # whole sequence; llama-server rejects -1
+            "frequency_penalty": float(frequency_penalty),
             "samplers": ["penalties", "temperature", "min_p"],
             "logit_bias": [[tid, bias] for tid, bias in self.logit_bias.items()],
             "stop": list(stop_seqs or []),
@@ -1737,6 +2595,128 @@ class DaytonaInferenceEngine:
         completion_tokens = sum(int(r.get("tokens_predicted") or 0) for r in results)
         return candidates, prompt_tokens, completion_tokens, (ppls if any(p > 0 for p in ppls) else None)
 
+    async def _run_heavy_two_phase_generation(
+        self,
+        *,
+        heavy_prompt: str,
+        budget_info: dict[str, Any],
+        voice_id: str,
+        adapter_dir: Path | None,
+        adapter_key: str | None,
+        adapter_url: str | None,
+        prose_max_tokens: int,
+        temperature: float,
+        min_p: float,
+        repetition_penalty: float,
+        num_candidates: int,
+        frequency_penalty: float = DEFAULT_DECODE_CONFIG["frequency_penalty"],
+        seed_offset: int = 0,
+        max_think_tokens: int = 1400,
+    ) -> tuple[list[str], int, int, list[float] | None, int, int]:
+        """Two-phase native <think> -> prose generation on Prosode Heavy 35B FP8 with strictly distinct prose seeds."""
+        from vllm import SamplingParams
+
+        k = max(1, min(int(num_candidates), 6))
+        lora_req = None
+        if adapter_dir is not None:
+            from vllm.lora.request import LoRARequest
+
+            cache_key = adapter_key or adapter_url or voice_id
+            lora_req = LoRARequest(
+                lora_name=f"{voice_id}:{cache_key[-24:]}",
+                lora_int_id=self._get_lora_int_id(cache_key),
+                lora_path=str(adapter_dir),
+            )
+
+        base_seed = int(time.time_ns() & 0x7FFFFFF) + int(seed_offset) * 1009
+        stop_tids = [self._think_end_id] if self._think_end_id is not None else None
+        sp_think_kw: dict[str, Any] = {
+            "n": k,
+            "temperature": 0.80,
+            "top_p": 0.95,
+            "max_tokens": int(max_think_tokens),
+            "stop": ["</think>"],
+            "include_stop_str_in_output": False,
+            "seed": base_seed,
+        }
+        if stop_tids:
+            sp_think_kw["stop_token_ids"] = stop_tids
+        sp_think = SamplingParams(**sp_think_kw)
+
+        async def _consume_stream(prompt_s: str, sp_obj: Any, rid: str) -> tuple[Any, dict[int, Any]]:
+            last_ro = None
+            by_idx: dict[int, Any] = {}
+            async for req_output in self.vllm_engine.generate(
+                prompt_s,
+                sp_obj,
+                request_id=rid,
+                lora_request=lora_req,
+            ):
+                last_ro = req_output
+                for out_item in getattr(req_output, "outputs", None) or []:
+                    idx_key = getattr(out_item, "index", len(by_idx))
+                    by_idx[int(idx_key)] = out_item
+            return last_ro, by_idx
+
+        req_t_id = f"prosode_hv_t_{uuid.uuid4().hex}"
+        t_final, t_by_idx = await asyncio.wait_for(_consume_stream(heavy_prompt, sp_think, req_t_id), timeout=78.0)
+        t_outs = [t_by_idx[i] for i in sorted(t_by_idx)]
+        if t_final is None or not t_outs:
+            raise RuntimeError("Heavy Phase-1 thinking returned no outputs.")
+
+        prompt_tokens = len(getattr(t_final, "prompt_token_ids", None) or []) or int(
+            budget_info.get("prompt_tokens_est") or 0
+        )
+        reasoning_tokens = sum(len(getattr(o, "token_ids", None) or []) for o in t_outs)
+
+        sp_fields = _sampling_params_fields(SamplingParams)
+
+        async def _gen_prose_one(ci: int, think_item: Any) -> Any:
+            th_text = (think_item.text or "").strip()
+            p_prompt = heavy_prompt + th_text + "\n</think>\n\n"
+            sp_kw: dict[str, Any] = {
+                "n": 1,
+                "temperature": float(temperature),
+                "min_p": float(min_p),
+                "repetition_penalty": float(repetition_penalty),
+                "max_tokens": int(prose_max_tokens),
+                "seed": base_seed + 17 * ci + 100,
+            }
+            if "frequency_penalty" in sp_fields and frequency_penalty is not None:
+                sp_kw["frequency_penalty"] = float(frequency_penalty)
+            if "bad_words" in sp_fields:
+                sp_kw["bad_words"] = ZERO_TELL_PUNCT_BAD_WORDS
+            if "logit_bias" in sp_fields and self.logit_bias:
+                sp_kw["logit_bias"] = self.logit_bias
+            if "logprobs" in sp_fields:
+                sp_kw["logprobs"] = 0
+            _, p_by_idx = await _consume_stream(p_prompt, SamplingParams(**sp_kw), f"prosode_hv_p_{uuid.uuid4().hex}_{ci}")
+            return p_by_idx.get(0) or (next(iter(p_by_idx.values())) if p_by_idx else None)
+
+        p_items = await asyncio.wait_for(
+            asyncio.gather(*(_gen_prose_one(ci, to) for ci, to in enumerate(t_outs))),
+            timeout=78.0,
+        )
+        valid_p = [p for p in p_items if p is not None]
+        if not valid_p:
+            raise RuntimeError("Heavy Phase-2 prose generation returned no outputs.")
+
+        raw_candidates: list[str] = []
+        prose_tokens = 0
+        ppls_tmp: list[float] = []
+        for p in valid_p:
+            txt = (p.text or "").replace("<|im_end|>", "").strip()
+            raw_candidates.append(txt)
+            tids = getattr(p, "token_ids", None) or []
+            prose_tokens += len(tids)
+            cum_lp = getattr(p, "cumulative_logprob", None)
+            if isinstance(cum_lp, (int, float)) and len(tids) >= 10:
+                ppls_tmp.append(math.exp(min(20.0, max(-20.0, -float(cum_lp) / len(tids)))))
+            else:
+                ppls_tmp.append(0.0)
+        cand_ppls = ppls_tmp if any(x > 0 for x in ppls_tmp) else None
+        return raw_candidates, int(prompt_tokens), int(reasoning_tokens + prose_tokens), cand_ppls, int(reasoning_tokens), int(prose_tokens)
+
     async def _run_raw_generation(
         self,
         *,
@@ -1752,6 +2732,7 @@ class DaytonaInferenceEngine:
         repetition_penalty: float,
         num_candidates: int,
         stop_seqs: list[str] | None,
+        frequency_penalty: float = DEFAULT_DECODE_CONFIG["frequency_penalty"],
         temp_spread: bool = False,
     ) -> tuple[list[str], int, int, list[float] | None, list[dict[str, float]] | None]:
         k = max(1, min(int(num_candidates), 12))
@@ -1784,6 +2765,7 @@ class DaytonaInferenceEngine:
                         temperature=t_val,
                         min_p=min_p,
                         repetition_penalty=repetition_penalty,
+                        frequency_penalty=frequency_penalty,
                         num_candidates=1,
                         stop_sequences=stop_seqs,
                     )
@@ -1814,6 +2796,7 @@ class DaytonaInferenceEngine:
                     temperature=temperature,
                     min_p=min_p,
                     repetition_penalty=repetition_penalty,
+                    frequency_penalty=frequency_penalty,
                     num_candidates=k,
                     stop_sequences=stop_seqs,
                 )
@@ -1866,6 +2849,7 @@ class DaytonaInferenceEngine:
                 repetition_penalty=repetition_penalty,
                 num_candidates=k,
                 stop_seqs=stop_seqs,
+                frequency_penalty=frequency_penalty,
                 temp_spread=temp_spread,
             )
             prompt_tokens = prompt_tokens or budget_info["prompt_tokens_est"]
@@ -1913,10 +2897,13 @@ class DaytonaInferenceEngine:
         long_doc: bool = False,
         strict: bool = False,
         return_candidates: int = 1,
-        temperature: float = 0.84,
+        temperature: float = DEFAULT_DECODE_CONFIG["temperature"],
+        is_notes_mode: bool = False,
+        heavy_mode: bool = False,
     ) -> bool:
         """Trigger 1 fast automatic retry batch when batch 1 has low anchor recall, NLI contradiction, hallucination, clipping,
-        missing URLs/protected spans, invented quotes, rate/unit swaps, length explosion, max_words overflow, or anecdotes."""
+        missing URLs/protected spans, invented quotes, rate/unit swaps, length explosion, max_words overflow, anecdotes,
+        surrounding span echo, or duplicate sentences."""
         fa = selected.get("faithfulness") or {}
         guards = selected.get("guards") or {}
         issues = set(fa.get("issues") or [])
@@ -1925,6 +2912,8 @@ class DaytonaInferenceEngine:
         nli_c = guards.get("nli_contradiction")
         clipped = bool(guards.get("clipped_ending"))
         if clipped:
+            return True
+        if "surrounding_echo" in violations or "duplicate_sentence" in violations:
             return True
         # Always retry on high-impact faithfulness & budget violations (even on long docs!)
         if len(fa.get("missing_urls") or []) > 0:
@@ -1948,6 +2937,12 @@ class DaytonaInferenceEngine:
         if any(v.startswith("pov_flip:") for v in violations):
             return True
         if "person_mismatch" in violations:
+            return True
+        if "audience_mismatch" in violations:
+            return True
+        if "tense_mismatch" in violations or "tense_clash" in violations:
+            return True
+        if "unprompted_greeting" in violations:
             return True
         if strict:
             if len(fa.get("unsupported_sentences") or []) > 0:
@@ -1982,6 +2977,14 @@ class DaytonaInferenceEngine:
                 if len(uniq_texts) >= 2:
                     return False
             return True
+        if not is_notes_mode:
+            copy_ov = float(fa.get("copy_4gram", 0.0) or 0.0)
+            has_ai_slop_tell = any(
+                v in ("pseudo_deep", "not_x_but_y", "cross_sent_contrast") or v.startswith("slop_word:")
+                for v in violations
+            )
+            if copy_ov >= 0.45 or ("copy_ceiling" in violations and has_ai_slop_tell):
+                return True
         return False
 
     @staticmethod
@@ -2001,6 +3004,8 @@ class DaytonaInferenceEngine:
             "prompt_echo",
             "clipped_ending",
             "duplicate_paragraph",
+            "duplicate_sentence",
+            "surrounding_echo",
             "broken_grammar",
             "anecdote_violation",
             "glossary_leak",
@@ -2124,6 +3129,10 @@ class DaytonaInferenceEngine:
         glossary: dict[str, str] | list[str] | str | None = None,
         protected_spans: list[str] | None = None,
         person: str = "auto",
+        audience: str = "auto",
+        tense: str = "auto",
+        goal: str | None = None,
+        register: str = "auto",
         no_anecdotes: bool | None = None,
         strict: bool = False,
         sentence_audit: bool = False,
@@ -2134,6 +3143,7 @@ class DaytonaInferenceEngine:
         temperature: float = DEFAULT_DECODE_CONFIG["temperature"],
         min_p: float = DEFAULT_DECODE_CONFIG["min_p"],
         repetition_penalty: float = DEFAULT_DECODE_CONFIG["repetition_penalty"],
+        frequency_penalty: float = DEFAULT_DECODE_CONFIG["frequency_penalty"],
         num_candidates: int = DEFAULT_DECODE_CONFIG["num_candidates"],
         truncate_context: bool = False,
         avoid_text: str | None = None,
@@ -2191,24 +3201,22 @@ class DaytonaInferenceEngine:
         if eff_max_words is not None:
             resolved_tw = min(resolved_tw, eff_max_words)
 
-        eff_person_norm = (person or "auto").strip().lower()
-        person_prompt_hint = ""
-        if eff_person_norm == "none":
-            person_prompt_hint = "Write strictly in third person; never use I, me, my, we, our, or us."
-        elif eff_person_norm == "we":
-            person_prompt_hint = "Write in first-person plural (we/our); never use I, me, or my."
-        if person_prompt_hint and person_prompt_hint not in built_prompt:
-            built_prompt = built_prompt.replace(
-                "\nFacts:\n",
-                f"\nPOV: {person_prompt_hint}\nFacts:\n",
-                1,
-            )
-            if "\nPOV:" not in built_prompt and "\nSource draft:\n" in built_prompt:
-                built_prompt = built_prompt.replace(
-                    "\nSource draft:\n",
-                    f"\nPOV: {person_prompt_hint}\nSource draft:\n",
-                    1,
-                )
+        eff_audience = normalize_audience(audience)
+        eff_tense = normalize_tense(tense)
+        eff_goal = normalize_goal(goal)
+        eff_register = normalize_register(register)
+        ctrl_lines = build_control_prompt_lines(
+            person=person,
+            audience=eff_audience,
+            tense=eff_tense,
+            goal=eff_goal,
+            register=eff_register,
+            fmt=struct["format"],
+            source_text=audit_source or "",
+            lang="fr" if is_likely_non_english(audit_source or "") and re.search(r"\b(?:le|la|les|des|une|pour|avec|dans)\b", (audit_source or "").lower()) else "en",
+        )
+        built_prompt = _inject_control_lines(built_prompt, ctrl_lines)
+        person_prompt_hint = " ".join(ctrl_lines)
 
         merged_forbidden = merge_forbidden_terms(forbidden_terms, avoid, banned_strings)
         clamped_return_candidates = max(1, min(4, int(return_candidates)))
@@ -2237,39 +3245,118 @@ class DaytonaInferenceEngine:
                 base_stops.append("\n\n")
             stop_seqs = base_stops
 
-        safe_prompt, budget_info = enforce_context_budget(
-            built_prompt,
-            max_model_len=MAX_MODEL_LEN,
-            max_new_tokens=eff_max_tokens,
-            tokenizer=self.tokenizer,
-            truncate_context=truncate_context,
-        )
-        prompt_tokens_est = int(budget_info.get("prompt_tokens_est") or 0)
-        eff_num_candidates = self._adaptive_num_candidates(
-            int(num_candidates),
-            target_words=resolved_tw,
-            prompt_tokens_est=prompt_tokens_est,
-            backend=self.backend,
-        )
-        if clamped_return_candidates > 1:
-            eff_num_candidates = max(eff_num_candidates, clamped_return_candidates)
-        is_long_doc = resolved_tw >= 500 or prompt_tokens_est >= 4000
+        heavy_reasoning_tokens = 0
+        heavy_prose_tokens = 0
+        if self.heavy_mode and self.backend == "vllm":
+            heavy_in_text = eff_source or (facts or "") or (prompt or "")
+            heavy_kind = (
+                "ai_draft_rewrite"
+                if (eff_source and not _looks_like_bullet_list(eff_source))
+                else ("dense_outline" if effective_word_count(heavy_in_text) >= 120 else "sparse_notes")
+            )
+            heavy_prompt = build_heavy_native_prompt(
+                self.tokenizer,
+                input_text=heavy_in_text,
+                voice_description=resolved_voice,
+                target_words=resolved_tw,
+                input_kind=heavy_kind,
+                person=person,
+                audience=eff_audience,
+                tense=eff_tense,
+                goal=eff_goal,
+                register=eff_register,
+                fmt=struct["format"],
+                no_anecdotes=no_anecdotes,
+                context=context,
+                glossary=glossary,
+            )
+            eff_max_tokens = min(1400, max(250, int(resolved_tw * 2.2) + 250))
+            eff_num_candidates = max(1, min(int(num_candidates or 4), 4))
+            if clamped_return_candidates > 1:
+                eff_num_candidates = max(eff_num_candidates, clamped_return_candidates)
+            is_long_doc = resolved_tw >= 500
+            use_temp_spread = False
+            heavy_model_len = int(os.environ.get("VLLM_MAX_MODEL_LEN", "6144"))
+            safe_prompt, budget_info = enforce_context_budget(
+                heavy_prompt,
+                max_model_len=heavy_model_len,
+                max_new_tokens=eff_max_tokens + 1400,
+                tokenizer=self.tokenizer,
+                truncate_context=True,
+            )
+            prompt_tokens_est = int(budget_info.get("prompt_tokens_est") or 0)
+            (
+                raw_candidates,
+                prompt_tokens,
+                completion_tokens,
+                cand_ppls,
+                heavy_reasoning_tokens,
+                heavy_prose_tokens,
+            ) = await self._run_heavy_two_phase_generation(
+                heavy_prompt=safe_prompt,
+                budget_info=budget_info,
+                voice_id=voice_id,
+                adapter_dir=adapter_dir,
+                adapter_key=adapter_key,
+                adapter_url=adapter_url,
+                prose_max_tokens=eff_max_tokens,
+                temperature=temperature,
+                min_p=min_p,
+                repetition_penalty=repetition_penalty,
+                frequency_penalty=frequency_penalty,
+                num_candidates=eff_num_candidates,
+                seed_offset=0,
+            )
+            cand_logit_scores = None
+            is_modern_faithful = True
+            resolved_mode = f"heavy_{heavy_kind}"
+            effective_recipe = detected_recipe or HEAVY_V1_RECIPE
+        else:
+            safe_prompt, budget_info = enforce_context_budget(
+                built_prompt,
+                max_model_len=self.max_model_len,
+                max_new_tokens=self._budget_new_tokens(eff_max_tokens),
+                tokenizer=self.tokenizer,
+                truncate_context=truncate_context,
+            )
+            prompt_tokens_est = int(budget_info.get("prompt_tokens_est") or 0)
+            eff_num_candidates = self._adaptive_num_candidates(
+                int(num_candidates),
+                target_words=resolved_tw,
+                prompt_tokens_est=prompt_tokens_est,
+                backend=self.backend,
+            )
+            if clamped_return_candidates > 1:
+                eff_num_candidates = max(eff_num_candidates, clamped_return_candidates)
+            is_long_doc = resolved_tw >= 500 or prompt_tokens_est >= 4000
 
-        use_temp_spread = bool(clamped_return_candidates > 1 and 0.0 < float(temperature) <= 0.55)
-        raw_candidates, prompt_tokens, completion_tokens, cand_ppls, cand_logit_scores = await self._run_raw_generation(
-            safe_prompt=safe_prompt,
-            budget_info=budget_info,
-            voice_id=voice_id,
-            adapter_dir=adapter_dir,
-            adapter_key=adapter_key,
-            adapter_url=adapter_url,
-            eff_max_tokens=eff_max_tokens,
-            temperature=temperature,
-            min_p=min_p,
-            repetition_penalty=repetition_penalty,
-            num_candidates=eff_num_candidates,
-            stop_seqs=stop_seqs,
-            temp_spread=use_temp_spread,
+            use_temp_spread = bool(clamped_return_candidates > 1 and 0.0 < float(temperature) <= 0.55)
+            raw_candidates, prompt_tokens, completion_tokens, cand_ppls, cand_logit_scores = await self._run_raw_generation(
+                safe_prompt=safe_prompt,
+                budget_info=budget_info,
+                voice_id=voice_id,
+                adapter_dir=adapter_dir,
+                adapter_key=adapter_key,
+                adapter_url=adapter_url,
+                eff_max_tokens=eff_max_tokens,
+                temperature=temperature,
+                min_p=min_p,
+                repetition_penalty=repetition_penalty,
+                frequency_penalty=frequency_penalty,
+                num_candidates=eff_num_candidates,
+                stop_seqs=stop_seqs,
+                temp_spread=use_temp_spread,
+            )
+
+        norm_req_mode = (mode or "auto").strip().lower()
+        is_notes_mode = norm_req_mode in ("notes", "facts") or (
+            norm_req_mode not in ("translate", "translate_telegraphic")
+            and resolved_mode != "translate"
+            and (
+                _looks_like_bullet_list(eff_source)
+                if eff_source
+                else _looks_like_bullet_list(facts or "")
+            )
         )
 
         retry_used = False
@@ -2288,6 +3375,7 @@ class DaytonaInferenceEngine:
                 source_text=audit_source,
                 candidates=raw_candidates,
                 glossary=glossary,
+                prefer_strong_nli=bool(sentence_audit or strict),
             )
             selected = select_best_translation_candidate(
                 raw_candidates,
@@ -2306,8 +3394,12 @@ class DaytonaInferenceEngine:
                 forbidden_terms=merged_forbidden,
                 fmt=struct["format"],
                 person=person,
+                audience=eff_audience,
+                tense=eff_tense,
                 no_anecdotes=no_anecdotes,
                 strict=strict,
+                is_notes_mode=is_notes_mode,
+                context=context,
             )
             # Automatic 1-batch rescue if best candidate still failed anchor recall, NLI, hallucination, clipping, or verbatim echo
             if self._needs_quality_retry(
@@ -2316,6 +3408,8 @@ class DaytonaInferenceEngine:
                 strict=strict,
                 return_candidates=clamped_return_candidates,
                 temperature=float(temperature),
+                is_notes_mode=is_notes_mode,
+                heavy_mode=bool(self.heavy_mode),
             ):
                 retry_used = True
                 sel_fa = selected.get("faithfulness") or {}
@@ -2323,7 +3417,7 @@ class DaytonaInferenceEngine:
                 sel_viols = set(sel_guards.get("violations") or [])
                 sel_nli_c = sel_guards.get("nli_contradiction")
                 is_echo_only_retry = (
-                    ("verbatim_echo" in sel_viols)
+                    ("verbatim_echo" in sel_viols or float(sel_fa.get("copy_4gram", 0.0)) >= 0.78)
                     and float(sel_fa.get("anchor_recall", 1.0)) >= 0.85
                     and len(sel_fa.get("hallucinated_tokens") or []) == 0
                     and not bool(sel_guards.get("clipped_ending"))
@@ -2348,10 +3442,26 @@ class DaytonaInferenceEngine:
                     retry_temp = min(1.05, max(float(temperature), 0.92))
                 else:
                     retry_hint = (
-                        f"{struct['structure_hint']} {person_prompt_hint} {cjk_hint} Include every exact name, number, and fact below verbatim. "
-                        "Invent nothing."
+                        f"{struct['structure_hint']} {person_prompt_hint} {cjk_hint} Cover every exact name, number, and fact below naturally in the target voice "
+                        "(do not copy bullet phrasing verbatim). Invent nothing."
                     ).strip()
-                    retry_temp = min(float(temperature), 0.55)
+                    # Keep retry temperature in the proven human-decoding band (never collapse to 0.55,
+                    # which causes verbatim echoing and AI-detector regressions).
+                    retry_temp = round(max(0.85, min(float(temperature) - 0.02, 0.92)), 3) if float(temperature) >= 0.70 else float(temperature)
+                unmet_ctrl_viols = [
+                    v for v in ("person_mismatch", "audience_mismatch", "tense_mismatch", "tense_clash")
+                    if v in sel_viols
+                ]
+                retry_ctrl_lines = build_control_prompt_lines(
+                    person=person,
+                    audience=eff_audience,
+                    tense=eff_tense,
+                    goal=eff_goal,
+                    register=eff_register,
+                    fmt=struct["format"],
+                    source_text=audit_source or "",
+                    reinforced_violations=unmet_ctrl_viols,
+                )
                 retry_prompt = build_prompt(
                     facts=retry_notes,
                     voice=retry_voice,
@@ -2361,10 +3471,11 @@ class DaytonaInferenceEngine:
                     glossary=glossary,
                     structure_hint=retry_hint,
                 )
+                retry_prompt = _inject_control_lines(retry_prompt, retry_ctrl_lines)
                 safe_retry_prompt, retry_budget = enforce_context_budget(
                     retry_prompt,
-                    max_model_len=MAX_MODEL_LEN,
-                    max_new_tokens=eff_max_tokens,
+                    max_model_len=self.max_model_len,
+                    max_new_tokens=self._budget_new_tokens(eff_max_tokens),
                     tokenizer=self.tokenizer,
                     truncate_context=truncate_context,
                 )
@@ -2374,26 +3485,86 @@ class DaytonaInferenceEngine:
                     retry_k = min(eff_num_candidates, 4)
                 else:
                     retry_k = max(eff_num_candidates, 4) if self.backend in ("vllm", "llamacpp") else eff_num_candidates
-                r_cands, r_pt, r_ct, r_ppls, r_logits = await self._run_raw_generation(
-                    safe_prompt=safe_retry_prompt,
-                    budget_info=retry_budget,
-                    voice_id=voice_id,
-                    adapter_dir=adapter_dir,
-                    adapter_key=adapter_key,
-                    adapter_url=adapter_url,
-                    eff_max_tokens=eff_max_tokens,
-                    temperature=retry_temp,
-                    min_p=min_p,
-                    repetition_penalty=repetition_penalty,
-                    num_candidates=retry_k,
-                    stop_seqs=stop_seqs,
-                )
+                if self.heavy_mode and self.backend == "vllm":
+                    # On echo/high-copy retries, rebuild the heavy prompt from choppy `retry_notes`
+                    # (`input_kind="sparse_notes"`) so Batch 2 NEVER re-feeds verbatim AI-slop prose!
+                    # On unmet POV/audience/tense retries, rebuild with reinforced_violations!
+                    use_choppy_heavy_retry = bool(
+                        is_echo_only_retry
+                        or ("verbatim_echo" in sel_viols)
+                        or float(sel_fa.get("copy_4gram", 0.0)) >= 0.45
+                    )
+                    if (use_choppy_heavy_retry and retry_notes) or unmet_ctrl_viols:
+                        heavy_retry_raw = build_heavy_native_prompt(
+                            self.tokenizer,
+                            input_text=retry_notes if (use_choppy_heavy_retry and retry_notes) else heavy_in_text,
+                            voice_description=retry_voice,
+                            target_words=resolved_tw,
+                            input_kind="sparse_notes" if (use_choppy_heavy_retry and retry_notes) else heavy_kind,
+                            person=person,
+                            audience=eff_audience,
+                            tense=eff_tense,
+                            goal=eff_goal,
+                            register=eff_register,
+                            fmt=struct["format"],
+                            no_anecdotes=no_anecdotes,
+                            context=context,
+                            glossary=glossary,
+                            reinforced_violations=unmet_ctrl_viols,
+                        )
+                        heavy_model_len = int(os.environ.get("VLLM_MAX_MODEL_LEN", "6144"))
+                        heavy_retry_prompt, heavy_retry_budget = enforce_context_budget(
+                            heavy_retry_raw,
+                            max_model_len=heavy_model_len,
+                            max_new_tokens=eff_max_tokens + 1400,
+                            tokenizer=self.tokenizer,
+                            truncate_context=True,
+                        )
+                    else:
+                        heavy_retry_prompt, heavy_retry_budget = safe_prompt, budget_info
+                    heavy_retry_k = min(max(eff_num_candidates, 3), 4) if use_choppy_heavy_retry else min(eff_num_candidates, 2)
+                    heavy_retry_temp = min(1.02, max(float(retry_temp), 0.94)) if use_choppy_heavy_retry else retry_temp
+                    r_cands, r_pt, r_ct, r_ppls, r_rt, r_ptok = await self._run_heavy_two_phase_generation(
+                        heavy_prompt=heavy_retry_prompt,
+                        budget_info=heavy_retry_budget,
+                        voice_id=voice_id,
+                        adapter_dir=adapter_dir,
+                        adapter_key=adapter_key,
+                        adapter_url=adapter_url,
+                        prose_max_tokens=eff_max_tokens,
+                        temperature=heavy_retry_temp,
+                        min_p=min_p,
+                        repetition_penalty=repetition_penalty,
+                        frequency_penalty=frequency_penalty,
+                        num_candidates=heavy_retry_k,
+                        seed_offset=1,
+                    )
+                    r_logits = None
+                    heavy_reasoning_tokens += r_rt
+                    heavy_prose_tokens += r_ptok
+                else:
+                    r_cands, r_pt, r_ct, r_ppls, r_logits = await self._run_raw_generation(
+                        safe_prompt=safe_retry_prompt,
+                        budget_info=retry_budget,
+                        voice_id=voice_id,
+                        adapter_dir=adapter_dir,
+                        adapter_key=adapter_key,
+                        adapter_url=adapter_url,
+                        eff_max_tokens=eff_max_tokens,
+                        temperature=retry_temp,
+                        min_p=min_p,
+                        repetition_penalty=repetition_penalty,
+                        frequency_penalty=frequency_penalty,
+                        num_candidates=retry_k,
+                        stop_seqs=stop_seqs,
+                    )
                 prompt_tokens += r_pt
                 completion_tokens += r_ct
                 r_nli = await self._score_candidates_nli(
                     source_text=audit_source,
                     candidates=r_cands,
                     glossary=glossary,
+                    prefer_strong_nli=bool(sentence_audit or strict),
                 )
                 all_cands = list(raw_candidates) + list(r_cands)
                 all_ppls: list[float] | None = None
@@ -2434,8 +3605,12 @@ class DaytonaInferenceEngine:
                     forbidden_terms=merged_forbidden,
                     fmt=struct["format"],
                     person=person,
+                    audience=eff_audience,
+                    tense=eff_tense,
                     no_anecdotes=no_anecdotes,
                     strict=strict,
+                    is_notes_mode=is_notes_mode,
+                    context=context,
                 )
             faithfulness = selected["faithfulness"]
         else:
@@ -2512,9 +3687,24 @@ class DaytonaInferenceEngine:
                 source_text=audit_source,
                 draft_text=final_text,
                 glossary=glossary,
+                context=context,
                 prefer_strong_nli=bool(sentence_audit or strict),
             )
             if bidir is not None:
+                # If bidirectional sentence_audit flags a contradiction on the winner, demote it and
+                # promote the lowest-cost clean runner-up BEFORE returning the response.
+                final_text, faithfulness, guards_out, bidir, _swapped = await self._maybe_promote_non_contradicted_runner_up(
+                    selected=selected,
+                    winner_text=final_text,
+                    winner_faithfulness=faithfulness,
+                    winner_guards=guards_out,
+                    winner_bidir=bidir,
+                    audit_source=audit_source,
+                    glossary=glossary,
+                    context=context,
+                    strict=strict,
+                    prefer_strong_nli=bool(sentence_audit or strict),
+                )
                 guards_out["audit_nli_model"] = bidir["judge"]
                 drift_rows = bidir.get("drift_sentences") or []
                 if drift_rows:
@@ -2527,20 +3717,53 @@ class DaytonaInferenceEngine:
                     ):
                         cur_issues.append("meaning_drift")
                         faithfulness["issues"] = cur_issues
-                    if strict and any(r.get("status") == "contradiction" for r in drift_rows):
+                    if strict and any(r.get("status") in ("contradiction", "unsupported") for r in drift_rows):
                         faithfulness["strict_passed"] = False
                 if sentence_audit or strict:
                     faithfulness["sentence_audit"] = bidir.get("sentence_audit") or []
 
+        # Never fail silently on unmet POV / audience / tense constraints after final selection + postprocess
+        infer_warnings: list[str] = _build_unmet_constraint_warnings(
+            guards_out.get("violations"),
+            person=person,
+            audience=eff_audience,
+            tense=eff_tense,
+            fmt=struct["format"],
+        )
+        if infer_warnings and faithfulness is not None:
+            cur_iss = list(faithfulness.get("issues") or [])
+            for tag in ("person_mismatch", "audience_mismatch", "tense_mismatch", "tense_clash"):
+                if tag in (guards_out.get("violations") or []) and tag not in cur_iss:
+                    cur_iss.append(tag)
+            faithfulness["issues"] = cur_iss
+            faithfulness["strict_passed"] = False
+        if faithfulness is not None:
+            final_copy_ov = float(faithfulness.get("copy_4gram", 0.0) or 0.0)
+            if final_copy_ov >= 0.75:
+                infer_warnings.append(
+                    f"High source phrasing overlap (copy_4gram={final_copy_ov:.2f}): the model closely mirrored the input wording. "
+                    "Pass shorter 5-10 word shorthand fragments or re-roll with revise_in_voice(mode='reroll_full') for stronger voice rewrite."
+                )
+            if "unprompted_greeting" in (guards_out.get("violations") or []):
+                infer_warnings.append(
+                    "Detected an unprompted email-greeting opener (e.g. 'Thanks for the feedback.') absent from notes/context. "
+                    "Delete it via revise_in_voice(mode='atomic', replacements=[{find: ..., replace: ''}]) ($0 GPU cost)."
+                )
+
         total_tokens = int(prompt_tokens) + int(completion_tokens)
+        usage_payload: dict[str, Any] = {
+            "prompt_tokens": int(prompt_tokens),
+            "completion_tokens": int(completion_tokens),
+            "total_tokens": total_tokens,
+        }
+        if self.heavy_mode:
+            usage_payload["reasoning_tokens"] = int(heavy_reasoning_tokens)
+            usage_payload["prose_tokens"] = int(heavy_prose_tokens)
         resp: dict[str, Any] = {
             "text": final_text,
-            "usage": {
-                "prompt_tokens": int(prompt_tokens),
-                "completion_tokens": int(completion_tokens),
-                "total_tokens": total_tokens,
-            },
+            "usage": usage_payload,
             "model": self.base_model,
+            "tier": "heavy" if self.heavy_mode else "standard",
             "voice_id": voice_id,
             "adapter_key": adapter_key,
             "adapter_load_ms": adapter_load_ms,
@@ -2550,9 +3773,13 @@ class DaytonaInferenceEngine:
             "sandbox_id": get_sandbox_id(),
             "cold_start": is_cold,
             "backend": self.backend,
+            "humanbase_active": self.humanbase_active,
+            "humanbase_r2_key": self.humanbase_r2_key,
             "guards": guards_out,
             "faithfulness": faithfulness,
         }
+        if infer_warnings:
+            resp["warnings"] = infer_warnings
         if clamped_return_candidates > 1:
             cand_stats: dict[str, Any] = {}
             resp["candidates"] = self._format_top_candidates(
@@ -2594,6 +3821,10 @@ class DaytonaInferenceEngine:
         glossary: dict[str, str] | list[str] | str | None = None,
         protected_spans: list[str] | None = None,
         person: str = "auto",
+        audience: str = "auto",
+        tense: str = "auto",
+        goal: str | None = None,
+        register: str = "auto",
         no_anecdotes: bool | None = None,
         strict: bool = False,
         sentence_audit: bool = False,
@@ -2604,6 +3835,7 @@ class DaytonaInferenceEngine:
         temperature: float = DEFAULT_DECODE_CONFIG["temperature"],
         min_p: float = DEFAULT_DECODE_CONFIG["min_p"],
         repetition_penalty: float = DEFAULT_DECODE_CONFIG["repetition_penalty"],
+        frequency_penalty: float = DEFAULT_DECODE_CONFIG["frequency_penalty"],
         num_candidates: int = DEFAULT_DECODE_CONFIG["num_candidates"],
         truncate_context: bool = False,
     ) -> dict[str, Any]:
@@ -2737,6 +3969,20 @@ class DaytonaInferenceEngine:
                 target_words=span_tw_req,
                 max_chars=max_chars,
             )
+            eff_audience = normalize_audience(audience)
+            eff_tense = normalize_tense(tense)
+            eff_goal = normalize_goal(goal)
+            eff_register = normalize_register(register)
+            span_ctrl_lines = build_control_prompt_lines(
+                person=person,
+                audience=eff_audience,
+                tense=eff_tense,
+                goal=eff_goal,
+                register=eff_register,
+                fmt=span_struct["format"],
+                source_text=span_audit_src or "",
+            )
+            span_prompt = _inject_control_lines(span_prompt, span_ctrl_lines)
             if eff_max_words is not None:
                 span_tw = min(span_tw, eff_max_words)
             eff_max_tokens = max(160, min(max_tokens, int(span_tw * 2.6 + 64)))
@@ -2744,42 +3990,113 @@ class DaytonaInferenceEngine:
             is_mid_doc = bool(span_loc["prefix"].strip())
             span_forbidden = merge_forbidden_terms(span_struct.get("forbidden_terms"), avoid, banned_strings)
             span_stops = list(TRANSLATION_STOP_SEQUENCES)
-            safe_prompt, budget_info = enforce_context_budget(
-                span_prompt,
-                max_model_len=MAX_MODEL_LEN,
-                max_new_tokens=eff_max_tokens,
-                tokenizer=self.tokenizer,
-                truncate_context=truncate_context,
-            )
-            span_prompt_est = int(budget_info.get("prompt_tokens_est") or 0)
-            eff_num_candidates = self._adaptive_num_candidates(
-                int(num_candidates),
-                target_words=span_tw,
-                prompt_tokens_est=span_prompt_est,
-                backend=self.backend,
-            )
-            if clamped_return_candidates > 1:
-                eff_num_candidates = max(eff_num_candidates, clamped_return_candidates)
-            span_is_long = span_tw >= 500 or span_prompt_est >= 4000
-            raw_candidates, prompt_tokens, completion_tokens, cand_ppls, cand_logit_scores = await self._run_raw_generation(
-                safe_prompt=safe_prompt,
-                budget_info=budget_info,
-                voice_id=voice_id,
-                adapter_dir=adapter_dir,
-                adapter_key=adapter_key,
-                adapter_url=adapter_url,
-                eff_max_tokens=eff_max_tokens,
-                temperature=temperature,
-                min_p=min_p,
-                repetition_penalty=repetition_penalty,
-                num_candidates=eff_num_candidates,
-                stop_seqs=span_stops,
-            )
+            span_reasoning_tokens = 0
+            span_prose_tokens = 0
+            if self.heavy_mode and self.backend == "vllm":
+                heavy_span_input, heavy_span_kind, heavy_span_ctx = _build_heavy_reroll_span_inputs(
+                    original_span=span_loc["span"],
+                    eff_facts=eff_facts,
+                    prefix=span_loc["prefix"],
+                    suffix=span_loc["suffix"],
+                    context=context,
+                    span_tw=span_tw,
+                    is_single_para=is_single_para,
+                    person=person,
+                    forbidden_terms=span_forbidden,
+                    include_boundary=True,
+                )
+                heavy_span_prompt = build_heavy_native_prompt(
+                    self.tokenizer,
+                    input_text=heavy_span_input,
+                    voice_description=resolved_voice,
+                    target_words=span_tw,
+                    input_kind=heavy_span_kind,
+                    person=person,
+                    audience=eff_audience,
+                    tense=eff_tense,
+                    goal=eff_goal,
+                    register=eff_register,
+                    fmt=span_struct["format"],
+                    no_anecdotes=no_anecdotes,
+                    context=heavy_span_ctx,
+                    glossary=glossary,
+                )
+                heavy_model_len = int(os.environ.get("VLLM_MAX_MODEL_LEN", "6144"))
+                eff_max_tokens = min(900, max(180, int(span_tw * 2.4) + 160))
+                eff_num_candidates = max(1, min(int(num_candidates or 4), 4))
+                if clamped_return_candidates > 1:
+                    eff_num_candidates = max(eff_num_candidates, clamped_return_candidates)
+                safe_prompt, budget_info = enforce_context_budget(
+                    heavy_span_prompt,
+                    max_model_len=heavy_model_len,
+                    max_new_tokens=eff_max_tokens + 900,
+                    tokenizer=self.tokenizer,
+                    truncate_context=True,
+                )
+                span_is_long = span_tw >= 500
+                (
+                    raw_candidates,
+                    prompt_tokens,
+                    completion_tokens,
+                    cand_ppls,
+                    span_reasoning_tokens,
+                    span_prose_tokens,
+                ) = await self._run_heavy_two_phase_generation(
+                    heavy_prompt=safe_prompt,
+                    budget_info=budget_info,
+                    voice_id=voice_id,
+                    adapter_dir=adapter_dir,
+                    adapter_key=adapter_key,
+                    adapter_url=adapter_url,
+                    prose_max_tokens=eff_max_tokens,
+                    temperature=temperature,
+                    min_p=min_p,
+                    repetition_penalty=repetition_penalty,
+                    frequency_penalty=frequency_penalty,
+                    num_candidates=eff_num_candidates,
+                    seed_offset=0,
+                    max_think_tokens=900,
+                )
+                cand_logit_scores = None
+            else:
+                safe_prompt, budget_info = enforce_context_budget(
+                    span_prompt,
+                    max_model_len=self.max_model_len,
+                    max_new_tokens=self._budget_new_tokens(eff_max_tokens),
+                    tokenizer=self.tokenizer,
+                    truncate_context=truncate_context,
+                )
+                span_prompt_est = int(budget_info.get("prompt_tokens_est") or 0)
+                eff_num_candidates = self._adaptive_num_candidates(
+                    int(num_candidates),
+                    target_words=span_tw,
+                    prompt_tokens_est=span_prompt_est,
+                    backend=self.backend,
+                )
+                if clamped_return_candidates > 1:
+                    eff_num_candidates = max(eff_num_candidates, clamped_return_candidates)
+                span_is_long = span_tw >= 500 or span_prompt_est >= 4000
+                raw_candidates, prompt_tokens, completion_tokens, cand_ppls, cand_logit_scores = await self._run_raw_generation(
+                    safe_prompt=safe_prompt,
+                    budget_info=budget_info,
+                    voice_id=voice_id,
+                    adapter_dir=adapter_dir,
+                    adapter_key=adapter_key,
+                    adapter_url=adapter_url,
+                    eff_max_tokens=eff_max_tokens,
+                    temperature=temperature,
+                    min_p=min_p,
+                    repetition_penalty=repetition_penalty,
+                    frequency_penalty=frequency_penalty,
+                    num_candidates=eff_num_candidates,
+                    stop_seqs=span_stops,
+                )
             span_nli_scores = await self._score_candidates_nli(
                 source_text=span_audit_src,
                 candidates=raw_candidates,
                 glossary=glossary,
             )
+            span_is_notes_mode = bool((replacement_facts and replacement_facts.strip()) or (fix_facts and fix_facts.strip()))
             selected = select_best_translation_candidate(
                 raw_candidates,
                 source_text=span_audit_src,
@@ -2795,56 +4112,138 @@ class DaytonaInferenceEngine:
                 single_paragraph=is_single_para,
                 join_paragraphs=False,
                 avoid_text=span_loc["span"],
+                prefix_text=span_loc["prefix"],
+                suffix_text=span_loc["suffix"],
                 is_span_reroll=True,
                 is_mid_document=is_mid_doc,
                 forbidden_terms=span_forbidden,
                 fmt=span_struct["format"],
                 person=person,
+                audience=eff_audience,
+                tense=eff_tense,
                 no_anecdotes=no_anecdotes,
                 strict=strict,
+                is_notes_mode=span_is_notes_mode,
             )
             retry_used = False
             if self._needs_quality_retry(selected, long_doc=span_is_long, strict=strict):
                 retry_used = True
-                retry_notes = ensure_anchors_in_notes(span_audit_src, strip_prose_to_choppy_notes(span_audit_src))
-                retry_hint = (
-                    f"Write ONE concise {'mid-document ' if is_mid_doc else ''}"
-                    f"{'sentence' if span_tw <= 18 else 'paragraph'} (~{span_tw} words) "
-                    "covering ONLY the exact facts below. No greeting, no extra paragraphs."
-                )
-                retry_prompt = build_prompt(
-                    facts=retry_notes,
-                    voice=resolved_voice,
-                    target_words=span_tw,
-                    fmt=span_struct["format"],
-                    context=context,
-                    glossary=glossary,
-                    structure_hint=retry_hint,
-                )
-                safe_retry_prompt, retry_budget = enforce_context_budget(
-                    retry_prompt,
-                    max_model_len=MAX_MODEL_LEN,
-                    max_new_tokens=eff_max_tokens,
-                    tokenizer=self.tokenizer,
-                    truncate_context=truncate_context,
-                )
-                retry_k = min(eff_num_candidates, 2) if span_is_long else (
-                    min(eff_num_candidates, 4) if span_tw > 220 else max(eff_num_candidates, 4)
-                )
-                r_cands, r_pt, r_ct, r_ppls, r_logits = await self._run_raw_generation(
-                    safe_prompt=safe_retry_prompt,
-                    budget_info=retry_budget,
-                    voice_id=voice_id,
-                    adapter_dir=adapter_dir,
-                    adapter_key=adapter_key,
-                    adapter_url=adapter_url,
-                    eff_max_tokens=eff_max_tokens,
-                    temperature=min(float(temperature), 0.55),
-                    min_p=min_p,
-                    repetition_penalty=repetition_penalty,
-                    num_candidates=retry_k,
-                    stop_seqs=span_stops,
-                )
+                retry_temp = max(0.84, min(float(temperature), 0.90)) if float(temperature) >= 0.70 else float(temperature)
+                sel_viols = set((selected.get("guards") or {}).get("violations") or [])
+                span_unmet_ctrl = [
+                    v for v in ("person_mismatch", "audience_mismatch", "tense_mismatch", "tense_clash")
+                    if v in sel_viols
+                ]
+                if self.heavy_mode and self.backend == "vllm":
+                    had_surr_echo = "surrounding_echo" in sel_viols
+                    r_heavy_in, r_heavy_kind, r_heavy_ctx = _build_heavy_reroll_span_inputs(
+                        original_span=span_loc["span"],
+                        eff_facts=eff_facts,
+                        prefix=span_loc["prefix"],
+                        suffix=span_loc["suffix"],
+                        context=context,
+                        span_tw=span_tw,
+                        is_single_para=is_single_para,
+                        person=person,
+                        forbidden_terms=span_forbidden,
+                        include_boundary=not had_surr_echo,
+                    )
+                    r_heavy_prompt = build_heavy_native_prompt(
+                        self.tokenizer,
+                        input_text=r_heavy_in,
+                        voice_description=resolved_voice,
+                        target_words=span_tw,
+                        input_kind=r_heavy_kind,
+                        person=person,
+                        audience=eff_audience,
+                        tense=eff_tense,
+                        goal=eff_goal,
+                        register=eff_register,
+                        fmt=span_struct["format"],
+                        no_anecdotes=no_anecdotes,
+                        context=r_heavy_ctx,
+                        glossary=glossary,
+                        reinforced_violations=span_unmet_ctrl,
+                    )
+                    heavy_model_len = int(os.environ.get("VLLM_MAX_MODEL_LEN", "6144"))
+                    safe_retry_prompt, retry_budget = enforce_context_budget(
+                        r_heavy_prompt,
+                        max_model_len=heavy_model_len,
+                        max_new_tokens=eff_max_tokens + 900,
+                        tokenizer=self.tokenizer,
+                        truncate_context=True,
+                    )
+                    r_cands, r_pt, r_ct, r_ppls, r_rt, r_ptok = await self._run_heavy_two_phase_generation(
+                        heavy_prompt=safe_retry_prompt,
+                        budget_info=retry_budget,
+                        voice_id=voice_id,
+                        adapter_dir=adapter_dir,
+                        adapter_key=adapter_key,
+                        adapter_url=adapter_url,
+                        prose_max_tokens=eff_max_tokens,
+                        temperature=retry_temp,
+                        min_p=min_p,
+                        repetition_penalty=repetition_penalty,
+                        frequency_penalty=frequency_penalty,
+                        num_candidates=min(eff_num_candidates, 2),
+                        seed_offset=1,
+                        max_think_tokens=900,
+                    )
+                    r_logits = None
+                    span_reasoning_tokens += r_rt
+                    span_prose_tokens += r_ptok
+                else:
+                    retry_notes = ensure_anchors_in_notes(span_audit_src, strip_prose_to_choppy_notes(span_audit_src))
+                    retry_hint = (
+                        f"Write ONE concise {'mid-document ' if is_mid_doc else ''}"
+                        f"{'sentence' if span_tw <= 18 else 'paragraph'} (~{span_tw} words) "
+                        "covering ONLY the exact facts below. No greeting, no extra paragraphs."
+                    )
+                    retry_prompt = build_prompt(
+                        facts=retry_notes,
+                        voice=resolved_voice,
+                        target_words=span_tw,
+                        fmt=span_struct["format"],
+                        context=context,
+                        glossary=glossary,
+                        structure_hint=retry_hint,
+                    )
+                    retry_span_ctrl = build_control_prompt_lines(
+                        person=person,
+                        audience=eff_audience,
+                        tense=eff_tense,
+                        goal=eff_goal,
+                        register=eff_register,
+                        fmt=span_struct["format"],
+                        source_text=span_audit_src or "",
+                        reinforced_violations=span_unmet_ctrl,
+                    )
+                    retry_prompt = _inject_control_lines(retry_prompt, retry_span_ctrl)
+                    safe_retry_prompt, retry_budget = enforce_context_budget(
+                        retry_prompt,
+                        max_model_len=self.max_model_len,
+                        max_new_tokens=self._budget_new_tokens(eff_max_tokens),
+                        tokenizer=self.tokenizer,
+                        truncate_context=truncate_context,
+                    )
+                    retry_k = min(eff_num_candidates, 2) if span_is_long else (
+                        min(eff_num_candidates, 4) if span_tw > 220 else max(eff_num_candidates, 4)
+                    )
+                    r_cands, r_pt, r_ct, r_ppls, r_logits = await self._run_raw_generation(
+                        safe_prompt=safe_retry_prompt,
+                        budget_info=retry_budget,
+                        voice_id=voice_id,
+                        adapter_dir=adapter_dir,
+                        adapter_key=adapter_key,
+                        adapter_url=adapter_url,
+                        eff_max_tokens=eff_max_tokens,
+                        temperature=retry_temp,
+                        min_p=min_p,
+                        repetition_penalty=repetition_penalty,
+                        frequency_penalty=frequency_penalty,
+                        num_candidates=retry_k,
+                        stop_seqs=span_stops,
+                    )
                 prompt_tokens += r_pt
                 completion_tokens += r_ct
                 r_nli = await self._score_candidates_nli(
@@ -2889,13 +4288,18 @@ class DaytonaInferenceEngine:
                     single_paragraph=is_single_para,
                     join_paragraphs=False,
                     avoid_text=span_loc["span"],
+                    prefix_text=span_loc["prefix"],
+                    suffix_text=span_loc["suffix"],
                     is_span_reroll=True,
                     is_mid_document=is_mid_doc,
                     forbidden_terms=span_forbidden,
                     fmt=span_struct["format"],
                     person=person,
+                    audience=eff_audience,
+                    tense=eff_tense,
                     no_anecdotes=no_anecdotes,
                     strict=strict,
+                    is_notes_mode=span_is_notes_mode,
                 )
 
             revised_span = selected["text"].strip()
@@ -2937,11 +4341,37 @@ class DaytonaInferenceEngine:
                         is_span_reroll=True,
                     )
             stitched = f"{span_loc['prefix']}{revised_span}{span_loc['suffix']}"
-            # Audit against replacement_facts / fix_facts (when provided) so span faithfulness reflects requested facts
-            if eff_facts or not (source_text and source_text.strip()):
-                full_faithfulness = selected_fa
-            else:
-                full_faithfulness = _faithfulness_summary(
+            # Original-span no-regression guard: warn if revised_span introduced new hard violations absent in original_span
+            _, orig_sv, _ = editorial_slop_gate(span_loc["span"], min_words=2)
+            orig_hard: set[str] = set()
+            if "broken_grammar" in orig_sv:
+                orig_hard.add("broken_grammar")
+            if has_duplicate_sentences(span_loc["span"]):
+                orig_hard.add("duplicate_sentence")
+            rev_viols_set = set(guards_out.get("violations") or [])
+            rev_hard_candidates = {
+                v.split(":", 1)[0]
+                for v in rev_viols_set
+                if v in ("surrounding_echo", "broken_grammar", "dropped_bullet", "duplicate_sentence")
+                or v.startswith("nli_contradiction:")
+            }
+            if isinstance(selected_fa, dict):
+                if "nli_contradiction" in (selected_fa.get("issues") or []):
+                    rev_hard_candidates.add("nli_contradiction")
+                if selected_fa.get("dropped_bullets") or []:
+                    rev_hard_candidates.add("dropped_bullet")
+            new_hard_viols = sorted(rev_hard_candidates - orig_hard)
+            if new_hard_viols:
+                guards_out["span_regression_detected"] = True
+                guards_out["span_new_hard_violations"] = new_hard_viols
+                warnings_out.append(
+                    f"reroll_span regression guard: revised span introduced hard violation(s): {', '.join(new_hard_viols)}"
+                )
+
+            # When source_text is provided, ALWAYS run stitched full-document faithfulness audit!
+            stitched_doc_faithfulness: dict[str, Any] | None = None
+            if source_text and source_text.strip():
+                stitched_doc_faithfulness = _faithfulness_summary(
                     audit_faithfulness_1to1(
                         source_text,
                         stitched,
@@ -2950,17 +4380,20 @@ class DaytonaInferenceEngine:
                     )
                 )
                 if strict:
-                    _, full_faithfulness, _ = apply_strict_postprocess(
+                    _, stitched_doc_faithfulness, _ = apply_strict_postprocess(
                         text=stitched,
-                        faithfulness=full_faithfulness,
+                        faithfulness=stitched_doc_faithfulness,
                         guards=guards_out,
                         source_text=source_text,
                         glossary=glossary,
                         protected_spans=protected_spans,
                         max_words=eff_max_words,
                     )
+            # Keep primary faithfulness aligned with replacement_facts when provided, else stitched document faithfulness
+            full_faithfulness = selected_fa if (eff_facts or stitched_doc_faithfulness is None) else stitched_doc_faithfulness
             span_resp: dict[str, Any] = {
                 "text": stitched,
+                "tier": "heavy" if self.heavy_mode else "standard",
                 "revise_mode": "reroll_span",
                 "locator": span_loc["locator"],
                 "original_span": span_loc["span"],
@@ -2969,13 +4402,14 @@ class DaytonaInferenceEngine:
                 "usage": {
                     "prompt_tokens": prompt_tokens,
                     "completion_tokens": completion_tokens,
+                    **({"reasoning_tokens": span_reasoning_tokens, "prose_tokens": span_prose_tokens} if self.heavy_mode else {}),
                     "total_tokens": prompt_tokens + completion_tokens,
                 },
                 "model": self.base_model,
                 "voice_id": voice_id,
                 "adapter_key": adapter_key,
                 "adapter_load_ms": adapter_load_ms,
-                "recipe_version": str(adapter_meta.get("recipe_version") or TRANSLATOR_RECIPE_VERSION),
+                "recipe_version": str(adapter_meta.get("recipe_version") or (HEAVY_V1_RECIPE if self.heavy_mode else TRANSLATOR_RECIPE_VERSION)),
                 "inferred_format": span_struct["format"],
                 "sandbox_id": get_sandbox_id(),
                 "cold_start": is_cold,
@@ -2983,6 +4417,8 @@ class DaytonaInferenceEngine:
                 "guards": guards_out,
                 "faithfulness": full_faithfulness,
             }
+            if stitched_doc_faithfulness is not None:
+                span_resp["document_faithfulness"] = stitched_doc_faithfulness
             if clamped_return_candidates > 1:
                 span_resp["candidates"] = self._format_top_candidates(
                     selected,
@@ -2993,6 +4429,29 @@ class DaytonaInferenceEngine:
                     prefix=span_loc["prefix"],
                     suffix=span_loc["suffix"],
                 )
+            span_ctrl_warnings = _build_unmet_constraint_warnings(
+                guards_out.get("violations"),
+                person=person,
+                audience=eff_audience,
+                tense=eff_tense,
+                fmt=span_struct["format"],
+            )
+            if span_ctrl_warnings:
+                warnings_out.extend(span_ctrl_warnings)
+                if isinstance(full_faithfulness, dict):
+                    cur_iss = list(full_faithfulness.get("issues") or [])
+                    for tag in ("person_mismatch", "audience_mismatch", "tense_mismatch", "tense_clash"):
+                        if tag in (guards_out.get("violations") or []) and tag not in cur_iss:
+                            cur_iss.append(tag)
+                    full_faithfulness["issues"] = cur_iss
+                    full_faithfulness["strict_passed"] = False
+            if isinstance(selected_fa, dict):
+                span_copy_ov = float(selected_fa.get("copy_4gram", 0.0) or 0.0)
+                if span_copy_ov >= 0.75:
+                    warnings_out.append(
+                        f"High source phrasing overlap on reroll_span (copy_4gram={span_copy_ov:.2f}): the revised span closely mirrored the input wording. "
+                        "Pass shorter 5-10 word shorthand replacement_facts or re-roll with avoid=[...] for stronger voice rewrite."
+                    )
             if warnings_out:
                 span_resp["warnings"] = warnings_out
             return span_resp
@@ -3016,6 +4475,10 @@ class DaytonaInferenceEngine:
             glossary=glossary,
             protected_spans=protected_spans,
             person=person,
+            audience=audience,
+            tense=tense,
+            goal=goal,
+            register=register,
             no_anecdotes=no_anecdotes,
             strict=strict,
             avoid=avoid,
@@ -3025,6 +4488,7 @@ class DaytonaInferenceEngine:
             temperature=temperature,
             min_p=min_p,
             repetition_penalty=repetition_penalty,
+            frequency_penalty=frequency_penalty,
             num_candidates=num_candidates,
             truncate_context=truncate_context,
             avoid_text=working_draft,
@@ -3033,8 +4497,11 @@ class DaytonaInferenceEngine:
         res["revise_mode"] = "reroll_full"
         if applied_info:
             res["applied_replacements"] = applied_info["applied"]
-        if warnings_out:
-            res["warnings"] = warnings_out
+        merged_full_warnings = list(warnings_out) + [
+            w for w in (res.get("warnings") or []) if w not in warnings_out
+        ]
+        if merged_full_warnings:
+            res["warnings"] = merged_full_warnings
         return res
 
 
@@ -3047,6 +4514,7 @@ try:
     from pydantic import Field as _PydanticField
 
     class InferRequest(_PydanticBaseModel):
+        model_config = {"populate_by_name": True}
         voice_id: str = _PydanticField(default="default", min_length=1, max_length=128)
         adapter_key: str | None = None
         adapter_url: str | None = None
@@ -3065,6 +4533,10 @@ try:
         glossary: dict[str, str] | list[Any] | str | None = None
         protected_spans: list[str] | None = None
         person: str = _PydanticField(default="auto", max_length=16)
+        audience: str = _PydanticField(default="auto", max_length=120)
+        tense: str = _PydanticField(default="auto", max_length=16)
+        goal: str | None = _PydanticField(default=None, max_length=200)
+        voice_register: str = _PydanticField(default="auto", alias="register", max_length=16)
         no_anecdotes: bool | None = None
         strict: bool = False
         sentence_audit: bool = False
@@ -3075,11 +4547,15 @@ try:
         temperature: float = _PydanticField(default=DEFAULT_DECODE_CONFIG["temperature"], ge=0.0, le=2.0)
         min_p: float = _PydanticField(default=DEFAULT_DECODE_CONFIG["min_p"], ge=0.0, le=1.0)
         repetition_penalty: float = _PydanticField(default=DEFAULT_DECODE_CONFIG["repetition_penalty"], ge=1.0, le=1.5)
+        frequency_penalty: float = _PydanticField(default=DEFAULT_DECODE_CONFIG["frequency_penalty"], ge=-2.0, le=2.0)
         num_candidates: int = _PydanticField(default=DEFAULT_DECODE_CONFIG["num_candidates"], ge=1, le=12)
         truncate_context: bool = False
+        tier: str | None = None
 
     class ReviseRequest(_PydanticBaseModel):
+        model_config = {"populate_by_name": True}
         voice_id: str = _PydanticField(default="default", min_length=1, max_length=128)
+        tier: str | None = None
         adapter_key: str | None = None
         adapter_url: str | None = None
         draft: str = _PydanticField(min_length=1)
@@ -3101,6 +4577,10 @@ try:
         glossary: dict[str, str] | list[Any] | str | None = None
         protected_spans: list[str] | None = None
         person: str = _PydanticField(default="auto", max_length=16)
+        audience: str = _PydanticField(default="auto", max_length=120)
+        tense: str = _PydanticField(default="auto", max_length=16)
+        goal: str | None = _PydanticField(default=None, max_length=200)
+        voice_register: str = _PydanticField(default="auto", alias="register", max_length=16)
         no_anecdotes: bool | None = None
         strict: bool = False
         sentence_audit: bool = False
@@ -3111,6 +4591,7 @@ try:
         temperature: float = _PydanticField(default=DEFAULT_DECODE_CONFIG["temperature"], ge=0.0, le=2.0)
         min_p: float = _PydanticField(default=DEFAULT_DECODE_CONFIG["min_p"], ge=0.0, le=1.0)
         repetition_penalty: float = _PydanticField(default=DEFAULT_DECODE_CONFIG["repetition_penalty"], ge=1.0, le=1.5)
+        frequency_penalty: float = _PydanticField(default=DEFAULT_DECODE_CONFIG["frequency_penalty"], ge=-2.0, le=2.0)
         num_candidates: int = _PydanticField(default=DEFAULT_DECODE_CONFIG["num_candidates"], ge=1, le=12)
         truncate_context: bool = False
 except ImportError:  # pragma: no cover
@@ -3168,18 +4649,28 @@ def create_app(engine: DaytonaInferenceEngine | None = None) -> Any:
             "service": SERVICE_NAME,
             "provider": "daytona",
             "recipe_version": TRANSLATOR_RECIPE_VERSION,
+            "cleanroom_sha256": CLEANROOM_SHA256,
+            "infer_server_sha256": INFER_SERVER_SHA256,
+            "fluff_guard_rev": FLUFF_PADDING_GUARD_REV,
+            "runtime_prefix": os.environ.get("R2_RUNTIME_PREFIX", "runtime"),
             "sandbox_id": get_sandbox_id(),
             "ready": svc.ready,
+            "tier": "heavy" if svc.heavy_mode else "standard",
+            "heavy_mode": svc.heavy_mode,
             "backend": svc.backend,
             "model": svc.base_model,
+            "humanbase_active": svc.humanbase_active,
+            "humanbase_r2_key": svc.humanbase_r2_key,
             "nli_ready": svc.nli_ready,
             "nli_model": svc.nli_model_id if svc.enable_nli_guard else None,
             "allowed_base_models": list(ALLOWED_PURE_BASE_MODELS),
-            "max_model_len": MAX_MODEL_LEN,
+            "max_model_len": svc.max_model_len,
             "warm_inference": is_warm_inference(),
             "auto_stop_interval": get_auto_stop_interval(),
             "decode_defaults": DEFAULT_DECODE_CONFIG,
             "startup_ms": svc._startup_ms,
+            "startup_error": svc._load_error,
+            "engine_dead": svc._engine_dead,
         }
 
     @app.post("/infer", dependencies=[Depends(require_internal_auth)])
@@ -3209,8 +4700,8 @@ def create_app(engine: DaytonaInferenceEngine | None = None) -> Any:
             )
             enforce_context_budget(
                 preview_prompt,
-                max_model_len=MAX_MODEL_LEN,
-                max_new_tokens=req.max_tokens,
+                max_model_len=svc.max_model_len,
+                max_new_tokens=svc._budget_new_tokens(req.max_tokens),
                 truncate_context=req.truncate_context,
             )
         except ValueError as exc:
@@ -3248,6 +4739,10 @@ def create_app(engine: DaytonaInferenceEngine | None = None) -> Any:
                 glossary=req.glossary,
                 protected_spans=req.protected_spans,
                 person=req.person,
+                audience=req.audience,
+                tense=req.tense,
+                goal=req.goal,
+                register=req.voice_register,
                 no_anecdotes=req.no_anecdotes,
                 strict=req.strict,
                 sentence_audit=req.sentence_audit,
@@ -3258,6 +4753,7 @@ def create_app(engine: DaytonaInferenceEngine | None = None) -> Any:
                 temperature=req.temperature,
                 min_p=req.min_p,
                 repetition_penalty=req.repetition_penalty,
+                frequency_penalty=req.frequency_penalty,
                 num_candidates=req.num_candidates,
                 truncate_context=req.truncate_context,
             )
@@ -3350,6 +4846,10 @@ def create_app(engine: DaytonaInferenceEngine | None = None) -> Any:
                 glossary=req.glossary,
                 protected_spans=req.protected_spans,
                 person=req.person,
+                audience=req.audience,
+                tense=req.tense,
+                goal=req.goal,
+                register=req.voice_register,
                 no_anecdotes=req.no_anecdotes,
                 strict=req.strict,
                 avoid=req.avoid,
@@ -3359,6 +4859,7 @@ def create_app(engine: DaytonaInferenceEngine | None = None) -> Any:
                 temperature=req.temperature,
                 min_p=req.min_p,
                 repetition_penalty=req.repetition_penalty,
+                frequency_penalty=req.frequency_penalty,
                 num_candidates=req.num_candidates,
                 truncate_context=req.truncate_context,
             )
@@ -3405,11 +4906,23 @@ app = _build_default_app()
 
 
 def main() -> None:
+    import argparse
     import uvicorn
 
-    port = int(os.environ.get("PORT", "8000"))
-    host = os.environ.get("HOST", "0.0.0.0")
-    uvicorn.run(create_app(), host=host, port=port, log_level="info")
+    ap = argparse.ArgumentParser(description="Prosode multi-LoRA inference server.")
+    ap.add_argument("--host", default=os.environ.get("HOST", "0.0.0.0"))
+    ap.add_argument("--port", type=int, default=int(os.environ.get("PORT", "8000")))
+    ap.add_argument("--backend", choices=["auto", "vllm", "transformers", "llamacpp"], default=None)
+    ap.add_argument("--llamacpp-url", default=None)
+    ap.add_argument("--base-model", default=None)
+    args, _ = ap.parse_known_args()
+    if args.backend:
+        os.environ["PROSODE_INFER_BACKEND"] = args.backend
+    if args.llamacpp_url:
+        os.environ["PROSODE_LLAMACPP_URL"] = args.llamacpp_url
+    if args.base_model:
+        os.environ["PROSODE_BASE_MODEL"] = args.base_model
+    uvicorn.run(create_app(), host=args.host, port=args.port, log_level="info")
 
 
 if __name__ == "__main__":

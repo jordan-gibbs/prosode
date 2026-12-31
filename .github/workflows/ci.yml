@@ -22,13 +22,13 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install pytest fastapi httpx pydantic
-      - name: Run backend & V2 pure-user unit tests
-        run: pytest engine/test_backend.py engine/test_v2_engine_local.py -v
+      - name: Run backend, V2 pure-user, craft/reroll & EU cleanroom unit tests
+        run: pytest engine/test_backend.py engine/test_v2_engine_local.py engine/test_craft_and_reroll.py engine/test_eu_cleanroom.py -v
       - name: Syntax-check engine & local MCP server
-        run: python -m py_compile engine/cleanroom.py engine/daytona_train_job.py engine/daytona_infer_server.py engine/prosode_cli.py mcp/local_mcp_server.py
+        run: python -m py_compile engine/cleanroom.py engine/daytona_train_job.py engine/daytona_train_worker.py engine/daytona_infer_server.py engine/prosode_cli.py mcp/local_mcp_server.py
 
   server-tests:
-    name: Worker MCP & OAuth tests
+    name: Worker MCP, OAuth, Playbook, Daytona & SEO tests
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -39,3 +39,11 @@ jobs:
         run: node server/test_mcp_v2.mjs
       - name: Run OAuth 2.1 & retrain tests
         run: node server/test_oauth_and_retrain.mjs
+      - name: Run Playbook v2 & telemetry tests
+        run: node server/test_playbook_v2.mjs
+      - name: Run auth linking tests
+        run: node server/test_auth_linking.mjs
+      - name: Run Daytona worker orchestration tests
+        run: node server/test_worker_daytona.mjs
+      - name: Run SEO/AEO routing & canonicalization tests
+        run: node server/test_seo_aeo.mjs

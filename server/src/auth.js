@@ -8,6 +8,8 @@
  *  - Internal service webhook secrets (`PROSODE_INTERNAL_SECRET`, constant-time compare)
  */
 
+import { resolveRequestAttribution, serializeAttributionJson } from "./attribution.js";
+
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
 
@@ -312,8 +314,8 @@ async function fetchJwks(jwksUrl, forceRefresh = false) {
   return keys;
 }
 
-async function fetchClerkUserEmail(clerkUserId, env) {
-  if (!env.CLERK_SECRET_KEY) return null;
+async function fetchClerkUserEmailInfo(clerkUserId, env) {
+  if (!env.CLERK_SECRET_KEY) return { email: null, verified: false };
   try {
     const res = await fetch(`https://api.clerk.com/v1/users/${encodeURIComponent(clerkUserId)}`, {
       headers: {
@@ -321,21 +323,33 @@ async function fetchClerkUserEmail(clerkUserId, env) {
         Accept: "application/json",
       },
     });
-    if (!res.ok) return null;
+    if (!res.ok) return { email: null, verified: false };
     const data = await res.json();
     const primaryId = data?.primary_email_address_id;
     const list = Array.isArray(data?.email_addresses) ? data.email_addresses : [];
+    const isVerified = (entry) =>
+      String(entry?.verification?.status || "").toLowerCase() === "verified";
     const primary = list.find((e) => e.id === primaryId) || list[0];
-    return primary?.email_address || null;
+    if (primary?.email_address && isVerified(primary)) {
+      return { email: String(primary.email_address).trim(), verified: true };
+    }
+    const verifiedFallback = list.find((e) => e?.email_address && isVerified(e));
+    if (verifiedFallback) {
+      return { email: String(verifiedFallback.email_address).trim(), verified: true };
+    }
+    return {
+      email: primary?.email_address ? String(primary.email_address).trim() : null,
+      verified: false,
+    };
   } catch {
-    return null;
+    return { email: null, verified: false };
   }
 }
 
 /**
  * Verify a Clerk RS256 session JWT and auto-provision the user row in D1.
  */
-export async function verifyClerkJwt(token, env) {
+export async function verifyClerkJwt(token, env, request = null) {
   const issuer = (env.CLERK_ISSUER || "").replace(/\/+$/, "");
   const jwksUrl = env.CLERK_JWKS_URL || (issuer ? `${issuer}/.well-known/jwks.json` : "");
 
@@ -417,11 +431,13 @@ export async function verifyClerkJwt(token, env) {
 
   // Auto-provision user row in D1
   const clerkUserId = String(payload.sub);
-  let email =
+  const rawClaimEmail =
     payload.email ||
     payload.primary_email_address ||
     (Array.isArray(payload.emails) ? payload.emails[0] : null) ||
     null;
+  let email = rawClaimEmail ? String(rawClaimEmail).trim() : null;
+  let emailVerified = Boolean(email && payload.email_verified === true);
 
   let user = await env.DB.prepare(
     `SELECT id, clerk_user_id, email, stripe_customer_id, free_voice_used, credit_balance_micros, created_at
@@ -430,17 +446,91 @@ export async function verifyClerkJwt(token, env) {
     .bind(clerkUserId)
     .first();
 
+  const incomingAttr = resolveRequestAttribution(request);
+
   if (!user) {
-    if (!email) {
-      email = await fetchClerkUserEmail(clerkUserId, env);
+    if (!email || (!emailVerified && payload.email_verified !== false && env.CLERK_SECRET_KEY)) {
+      const clerkEmailInfo = await fetchClerkUserEmailInfo(clerkUserId, env);
+      if (clerkEmailInfo.email) {
+        email = clerkEmailInfo.email;
+        emailVerified = clerkEmailInfo.verified;
+      }
     }
+
+    // Re-attach returning users who authenticated with a new Clerk user ID (e.g., deleted/recreated
+    // Clerk account or switched auth method) ONLY when their email is verified.
+    if (email && emailVerified) {
+      const existingByEmail = await env.DB.prepare(
+        `SELECT id, clerk_user_id, email, stripe_customer_id, free_voice_used, credit_balance_micros, created_at
+         FROM users
+         WHERE lower(email) = lower(?)
+         ORDER BY free_voice_used DESC, created_at ASC
+         LIMIT 1`
+      )
+        .bind(email)
+        .first();
+
+      if (existingByEmail) {
+        try {
+          await env.DB.prepare(`UPDATE users SET clerk_user_id = ? WHERE id = ?`)
+            .bind(clerkUserId, existingByEmail.id)
+            .run();
+          user = { ...existingByEmail, clerk_user_id: clerkUserId };
+        } catch {
+          user = await env.DB.prepare(
+            `SELECT id, clerk_user_id, email, stripe_customer_id, free_voice_used, credit_balance_micros, created_at
+             FROM users WHERE clerk_user_id = ? LIMIT 1`
+          )
+            .bind(clerkUserId)
+            .first();
+        }
+      }
+    }
+  }
+
+  if (!user) {
     const newId = generateId("usr");
-    const starterMicros = Number(env.STARTER_CREDIT_MICROS || 1_000_000); // $1.00 free starter drafting credits
-    await env.DB.prepare(
-      `INSERT OR IGNORE INTO users (id, clerk_user_id, email, credit_balance_micros) VALUES (?, ?, ?, ?)`
-    )
-      .bind(newId, clerkUserId, email, starterMicros)
-      .run();
+    const rawStarter = env.STARTER_CREDIT_MICROS;
+    const starterMicros =
+      rawStarter !== undefined && String(rawStarter).trim() !== ""
+        ? Number(rawStarter)
+        : 3_000_000; // $3.00 free starter drafting credits
+    if (incomingAttr) {
+      try {
+        await env.DB.prepare(
+          `INSERT OR IGNORE INTO users
+             (id, clerk_user_id, email, credit_balance_micros,
+              utm_source, utm_medium, utm_campaign, utm_content, first_referer, attribution_json)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        )
+          .bind(
+            newId,
+            clerkUserId,
+            email,
+            starterMicros,
+            incomingAttr.utm_source,
+            incomingAttr.utm_medium,
+            incomingAttr.utm_campaign,
+            incomingAttr.utm_content,
+            incomingAttr.first_referer,
+            serializeAttributionJson(incomingAttr)
+          )
+          .run();
+      } catch {
+        // Fallback if D1 migration 0005 has not been applied yet
+        await env.DB.prepare(
+          `INSERT OR IGNORE INTO users (id, clerk_user_id, email, credit_balance_micros) VALUES (?, ?, ?, ?)`
+        )
+          .bind(newId, clerkUserId, email, starterMicros)
+          .run();
+      }
+    } else {
+      await env.DB.prepare(
+        `INSERT OR IGNORE INTO users (id, clerk_user_id, email, credit_balance_micros) VALUES (?, ?, ?, ?)`
+      )
+        .bind(newId, clerkUserId, email, starterMicros)
+        .run();
+    }
 
     user = await env.DB.prepare(
       `SELECT id, clerk_user_id, email, stripe_customer_id, free_voice_used, credit_balance_micros, created_at
@@ -448,11 +538,40 @@ export async function verifyClerkJwt(token, env) {
     )
       .bind(clerkUserId)
       .first();
-  } else if (!user.email && email) {
-    await env.DB.prepare(`UPDATE users SET email = ? WHERE id = ?`)
-      .bind(email, user.id)
-      .run();
-    user.email = email;
+  } else {
+    if (!user.email && email) {
+      await env.DB.prepare(`UPDATE users SET email = ? WHERE id = ?`)
+        .bind(email, user.id)
+        .run();
+      user.email = email;
+    }
+    // Backfill first-touch attribution once if the user was created within the last 10 minutes
+    // without campaign/referer attribution (e.g. Clerk/OAuth race) — NEVER overwrites existing utm_source.
+    if (incomingAttr && (incomingAttr.utm_source || incomingAttr.first_referer || incomingAttr.landing_locale)) {
+      try {
+        await env.DB.prepare(
+          `UPDATE users
+           SET utm_source = ?, utm_medium = ?, utm_campaign = ?, utm_content = ?,
+               first_referer = ?, attribution_json = ?
+           WHERE id = ?
+             AND utm_source IS NULL
+             AND (first_referer IS NULL OR first_referer LIKE 'https://accounts.google.com%')
+             AND created_at >= datetime('now', '-10 minutes')`
+        )
+          .bind(
+            incomingAttr.utm_source,
+            incomingAttr.utm_medium,
+            incomingAttr.utm_campaign,
+            incomingAttr.utm_content,
+            incomingAttr.first_referer,
+            serializeAttributionJson(incomingAttr),
+            user.id
+          )
+          .run();
+      } catch {
+        // Safe no-op if migration 0005 is not applied yet
+      }
+    }
   }
 
   return {
@@ -501,5 +620,5 @@ export async function authenticateRequest(request, env, options = {}) {
     return { ok: false, status: 401, error: "API key (prs_live_...) or OAuth token (prs_oauth_...) required" };
   }
 
-  return verifyClerkJwt(token, env);
+  return verifyClerkJwt(token, env, request);
 }

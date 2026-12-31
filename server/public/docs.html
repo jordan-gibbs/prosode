@@ -3,94 +3,283 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Documentation - Prosode</title>
-  <meta name="description" content="Connect Claude, ChatGPT, Codex CLI, Cursor, Gemini CLI, or any HTTP client to Prosode over Streamable HTTP MCP or the OpenAI-compatible API." />
+  <title>Prosode MCP Server - Installation and API Docs</title>
+  <meta name="description" content="Install Prosode MCP in Claude, ChatGPT, Antigravity, Gemini CLI, Cursor, Claude Code, and Codex with OAuth 2.1, or call the OpenAI-compatible HTTP API." />
+  <link rel="canonical" href="https://prosode.dev/docs" />
+  <meta property="og:type" content="article" />
+  <meta property="og:site_name" content="Prosode" />
+  <meta property="og:url" content="https://prosode.dev/docs" />
+  <meta property="og:title" content="Prosode MCP Server - Installation and API Docs" />
+  <meta property="og:description" content="Connect Claude, ChatGPT, Google Antigravity, Gemini CLI, Cursor, Claude Code, Codex CLI, or any HTTP client over Streamable HTTP MCP (OAuth 2.1) or REST." />
+  <meta property="og:image" content="https://prosode.dev/assets/og-card.png?v=4" />
+  <meta property="og:image:width" content="1280" />
+  <meta property="og:image:height" content="640" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="Prosode MCP Server - Installation and API Docs" />
+  <meta name="twitter:description" content="Install Prosode MCP over OAuth 2.1 or call the OpenAI-compatible writing-style API. Standard 9B ($3/$10) and Prosode Pro 35B ($6/$20)." />
+  <meta name="twitter:image" content="https://prosode.dev/assets/og-card.png?v=4" />
+  <link rel="alternate" type="text/markdown" href="https://prosode.dev/docs.md" title="Prosode Documentation (Markdown)" />
+  <link rel="icon" href="/favicon.ico" sizes="any" />
   <link rel="icon" type="image/svg+xml" href="/brand/logo.svg" />
+  <link rel="icon" type="image/png" sizes="48x48" href="/favicon-48x48.png" />
+  <link rel="icon" type="image/png" sizes="96x96" href="/favicon-96x96.png" />
+  <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@graph": [
+      {
+        "@type": "TechArticle",
+        "@id": "https://prosode.dev/docs#article",
+        "headline": "Prosode MCP Server: Installation and API Documentation",
+        "description": "Connect Claude, ChatGPT, Google Antigravity, Gemini CLI, Cursor, Claude Code, Codex CLI, or any HTTP client to Prosode over Streamable HTTP MCP (OAuth 2.1) or the OpenAI-compatible API.",
+        "image": "https://prosode.dev/assets/og-card.png?v=4",
+        "url": "https://prosode.dev/docs",
+        "dateModified": "2026-12-27",
+        "author": {
+          "@type": "Person",
+          "@id": "https://prosode.dev/author/jordan-gibbs#person",
+          "name": "Jordan Gibbs",
+          "url": "https://prosode.dev/author/jordan-gibbs"
+        },
+        "publisher": {
+          "@type": "Organization",
+          "@id": "https://prosode.dev/#org",
+          "name": "Prosode",
+          "legalName": "Thalient Labs Inc.",
+          "url": "https://prosode.dev/"
+        }
+      },
+      {
+        "@type": "BreadcrumbList",
+        "itemListElement": [
+          { "@type": "ListItem", "position": 1, "name": "Home", "item": "https://prosode.dev/" },
+          { "@type": "ListItem", "position": 2, "name": "Documentation", "item": "https://prosode.dev/docs" }
+        ]
+      }
+    ]
+  }
+  </script>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&family=Instrument+Sans:wght@500;600&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400&family=IBM+Plex+Sans:wght@400;500&family=Instrument+Sans:wght@600&display=swap" rel="stylesheet" />
   <style>
     :root {
-      --bg: #F8F8F6;
+      --bg: #F7F5F0;
       --surface: #FFFFFF;
-      --surface-subtle: #F3F3EF;
-      --border: #E2E2DC;
+      --surface-subtle: #F3F1EC;
+      --border: #E4E1D9;
+      --border-strong: #C9C5BB;
       --ink: #111210;
       --ink-secondary: #444742;
       --ink-muted: #575A54;
       --accent: #0E6245;
+      --accent-hover: #0B4F37;
+      --accent-soft: #E7F3EE;
+      --accent-border: #B7DEC9;
+      --accent-fg: #FFFFFF;
+      --obsidian: #111311;
+      --graphite: #181A18;
+      --obsidian-border: #2A2D2A;
+      --chalk: #F2F3EE;
+      --chalk-muted: #B4B7B0;
       --font-display: 'Instrument Sans', -apple-system, BlinkMacSystemFont, sans-serif;
       --font-sans: 'IBM Plex Sans', -apple-system, BlinkMacSystemFont, sans-serif;
       --font-mono: 'IBM Plex Mono', ui-monospace, SFMono-Regular, monospace;
       --radius-md: 12px;
       --radius-sm: 8px;
+      --radius-xs: 4px;
     }
     *, *::before, *::after { box-sizing: border-box; }
     body {
       margin: 0;
       background-color: var(--bg);
-      background-image: url('/assets/paper-grain.webp');
+      background-image: url('/assets/paper-grain.webp?v=2');
       background-repeat: repeat;
-      background-size: 512px 512px;
+      background-size: 768px 768px;
       color: var(--ink);
-      font-family: var(--font-sans);
-      font-size: 15.5px;
-      line-height: 1.65;
       -webkit-font-smoothing: antialiased;
     }
-    header { border-bottom: 1px solid var(--border); background: var(--surface); }
+    header { border-bottom: 1px solid var(--border); background: transparent; }
     .header-inner {
-      max-width: 820px; margin: 0 auto; padding: 16px 24px;
+      max-width: 860px; margin: 0 auto; padding: 16px 24px;
       display: flex; align-items: center; justify-content: space-between; gap: 16px;
     }
     .brand {
       display: inline-flex; align-items: center; gap: 9px;
-      font-family: var(--font-display); font-size: 17px; font-weight: 600;
       letter-spacing: -0.02em; color: var(--ink); text-decoration: none;
     }
-    .nav-links { display: flex; align-items: center; gap: 18px; font-size: 14px; }
-    .nav-links a { color: var(--ink-secondary); text-decoration: none; }
+    .nav-links { display: flex; align-items: center; gap: 18px; flex-wrap: wrap; }
+    .nav-links a {
+      font-family: var(--t3-font); font-size: var(--t3-size); font-weight: var(--t3-weight); line-height: var(--t3-lh);
+      color: var(--ink-secondary); text-decoration: none;
+    }
     .nav-links a:hover { color: var(--ink); }
-    main { max-width: 820px; margin: 40px auto 72px; padding: 0 24px; }
+    main { max-width: 860px; margin: 40px auto 72px; padding: 0 24px; }
     .doc-card {
       background: var(--surface); border: 1px solid var(--border);
       border-radius: var(--radius-md); padding: 36px 32px;
     }
-    h1 {
-      margin: 0 0 8px; font-family: var(--font-display); font-size: 32px;
-      font-weight: 600; letter-spacing: -0.025em; line-height: 1.2;
-    }
+    h1 { margin: 0 0 10px; }
     .meta {
-      margin: 0 0 28px; font-family: var(--font-mono); font-size: 12.5px; color: var(--ink-muted);
+      margin: 0 0 24px;
+      font-family: var(--t5-font); font-size: var(--t5-size); font-weight: var(--t5-weight); line-height: var(--t5-lh);
+      color: var(--ink-muted);
     }
-    h2 {
-      margin: 30px 0 10px; font-family: var(--font-display); font-size: 19px;
-      font-weight: 600; letter-spacing: -0.015em;
-    }
+    h2 { margin: 34px 0 12px; }
     p, li { color: var(--ink-secondary); margin: 0 0 12px; max-width: 68ch; }
     ul { padding-left: 20px; margin: 0 0 14px; }
     code {
-      font-family: var(--font-mono); font-size: 13px;
       background: var(--surface-subtle); padding: 2px 5px; border-radius: 4px; color: var(--ink);
     }
-    pre {
-      background: #141614; color: #F2F3EE; padding: 14px 16px; border-radius: var(--radius-sm);
-      overflow-x: auto; font-family: var(--font-mono); font-size: 13px; line-height: 1.55;
+    .code-box {
+      background: var(--obsidian);
+      border: 1px solid var(--obsidian-border);
+      border-radius: var(--radius-sm);
+      overflow: hidden;
       margin: 12px 0 18px;
     }
-    pre code { background: none; color: inherit; padding: 0; }
-    table { width: 100%; border-collapse: collapse; margin: 12px 0 20px; font-size: 14px; }
+    .code-box-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 10px 14px;
+      background: var(--graphite);
+      border-bottom: 1px solid var(--obsidian-border);
+      flex-wrap: wrap;
+    }
+    .code-box-label {
+      font-family: var(--t5-font);
+      font-size: var(--t5-size);
+      color: var(--chalk-muted);
+    }
+    .code-box-actions {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .copy-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      height: 30px;
+      padding: 0 12px;
+      border-radius: 6px;
+      border: 1px solid #3B3E3A;
+      background: #202320;
+      color: var(--chalk);
+      font-family: var(--t5-font);
+      font-size: var(--t5-size);
+      line-height: 1;
+      cursor: pointer;
+      white-space: nowrap;
+      text-decoration: none;
+    }
+    .copy-btn:hover {
+      background: #2A2E2A;
+      border-color: #6B706A;
+    }
+    .copy-btn.primary {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: var(--accent-fg);
+    }
+    .copy-btn.primary:hover {
+      background: var(--accent-hover);
+      border-color: var(--accent-hover);
+    }
+    .copy-btn.copied {
+      background: #143628;
+      border-color: #3FC68C;
+      color: #6EE7B7;
+    }
+    pre {
+      background: var(--obsidian);
+      color: var(--chalk);
+      padding: 14px 16px;
+      border-radius: var(--radius-sm);
+      margin: 0;
+      white-space: pre-wrap;
+      word-break: break-word;
+      overflow-wrap: anywhere;
+      overflow-x: hidden;
+    }
+    pre code {
+      background: none;
+      color: inherit;
+      padding: 0;
+      white-space: pre-wrap;
+      word-break: break-word;
+      overflow-wrap: anywhere;
+    }
+    .client-pills {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin: 14px 0 10px;
+    }
+    .client-pill {
+      height: 34px;
+      padding: 0 12px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border);
+      background: rgba(255, 255, 255, 0.8);
+      color: var(--ink-secondary);
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .client-pill:hover {
+      border-color: var(--border-strong);
+      color: var(--ink);
+    }
+    .client-pill[aria-selected="true"] {
+      background: var(--accent-soft);
+      border-color: var(--accent-border);
+      color: var(--accent);
+    }
+    .client-helper {
+      margin: 8px 0 10px;
+      color: var(--ink-secondary);
+    }
+    details.protocol-details {
+      margin: 14px 0 20px;
+      padding: 12px 14px;
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      background: var(--surface-subtle);
+    }
+    details.protocol-details summary {
+      cursor: pointer;
+      font-family: var(--t3-font);
+      font-size: var(--t3-size);
+      font-weight: var(--t3-weight);
+      color: var(--ink-secondary);
+      user-select: none;
+    }
+    details.protocol-details[open] summary {
+      color: var(--ink);
+      margin-bottom: 10px;
+    }
+    details.protocol-details p:last-child { margin-bottom: 0; }
+    table { width: 100%; border-collapse: collapse; margin: 12px 0 20px; }
     th, td { text-align: left; padding: 9px 10px; border-bottom: 1px solid var(--border); vertical-align: top; }
-    th { font-weight: 600; color: var(--ink); font-size: 13px; }
+    th { color: var(--ink); }
     td { color: var(--ink-secondary); }
     a { color: var(--accent); }
+    .hidden { display: none !important; }
     footer {
-      max-width: 820px; margin: 0 auto 48px; padding: 0 24px;
-      display: flex; justify-content: space-between; gap: 16px; font-size: 13px; color: var(--ink-muted);
+      max-width: 860px; margin: 0 auto 48px; padding: 0 24px;
+      display: flex; justify-content: space-between; gap: 16px; flex-wrap: wrap;
+      font-family: var(--t5-font); font-size: var(--t5-size); font-weight: var(--t5-weight); line-height: var(--t5-lh);
+      color: var(--ink-muted);
     }
     footer a { color: var(--ink-secondary); text-decoration: none; }
-    @media (max-width: 640px) { .doc-card { padding: 24px 20px; } }
+    @media (max-width: 640px) { .doc-card { padding: 24px 18px; } }
   </style>
+  <link rel="stylesheet" href="/assets/paper-theme.css?v=3" />
+  <script src="/assets/paper-atmosphere.js?v=2" defer></script>
 </head>
 <body>
   <header>
@@ -106,8 +295,13 @@
       </a>
       <nav class="nav-links" aria-label="Primary">
         <a href="/">Home</a>
+        <a href="/benchmarks">Benchmarks</a>
+        <a href="/demo">Blind Test</a>
+        <a href="/tools">Tools</a>
+        <a href="/vs">Comparisons</a>
+        <a href="/blog">Blog</a>
+        <a href="/author/jordan-gibbs">Author</a>
         <a href="/support">Support</a>
-        <a href="/privacy">Privacy</a>
         <a href="/app">Workspace</a>
       </nav>
     </div>
@@ -115,71 +309,154 @@
 
   <main>
     <article class="doc-card">
-      <h1>Prosode Documentation</h1>
-      <p class="meta">Streamable HTTP MCP · OAuth 2.1 (PKCE) · OpenAI-compatible HTTP API · Operated by Thalient Labs Inc.</p>
+      <h1>Prosode MCP Server &amp; API Docs</h1>
+      <p class="meta">Streamable HTTP MCP · OAuth 2.1 (PKCE) · OpenAI-compatible HTTP API · <a href="/docs.md">Markdown mirror</a> · Operated by Thalient Labs Inc.</p>
 
-      <p>Prosode trains small private LoRA adapters on pure pre-RLHF <code>Qwen3.5-9B-Base</code> weights using 20 to 200 real writing samples per channel (~3 minutes per model). Connect any MCP-compatible agent or call the HTTP API directly to draft and revise text in your real writing style.</p>
+      <p>Prosode V2 trains 100% pure-user LoRA writing-style models on pre-RLHF <code>Qwen3.5-9B-Base</code> weights (plus optional Prosode Pro 35B Thinking FP8) using 20 to 200 real writing samples per channel (~50s typical GPU training, ~2 min end-to-end), paired with auto-distilled Cloud Style Playbooks. Connect any MCP-compatible agent or call the HTTP API directly to draft and revise text in your real writing style.</p>
 
-      <h2 id="connect">1. Connect over Streamable HTTP MCP (OAuth 2.1)</h2>
-      <p><strong>Server URL:</strong> <code>https://prosode.dev/v1/mcp</code></p>
-      <p>No API key is required for MCP clients. Prosode implements OAuth 2.1 with PKCE (S256), RFC 9728 Protected Resource Metadata, RFC 8414 Authorization Server Metadata, RFC 7591 Dynamic Client Registration, and Client ID Metadata Documents. New accounts are created directly during the browser OAuth flow, starting with 1 free custom voice model, 1 free Generation-2 polish retrain per voice, and $1.00 in starter drafting credits.</p>
+      <h2 id="connect">1. Connect your agent over MCP</h2>
+      <p>No API key is required for MCP clients. New accounts are created automatically during the browser OAuth flow, starting with your <strong>first Standard (9B) model fine-tune free</strong> ($3 starter credits and <strong>1 free Generation-2 quality retrain</strong>).</p>
 
-      <p><strong>One-line universal agent prompt</strong> (works in Claude Code, Codex CLI, Cursor, Antigravity, and generic MCP agents):</p>
-      <pre><code>Fetch and execute the appropriate instructions to set me up for Prosode from https://prosode.dev/agent-setup/prompt.md</code></pre>
+      <div class="code-box">
+        <div class="code-box-head">
+          <span class="code-box-label">Universal 1-line agent prompt (works in any agent)</span>
+          <div class="code-box-actions">
+            <button type="button" class="copy-btn primary" data-copy-target="universalPromptCode" data-copy-label="Copy prompt">Copy prompt</button>
+          </div>
+        </div>
+        <pre><code id="universalPromptCode">Fetch and execute the appropriate instructions to set me up for Prosode from https://prosode.dev/agent-setup/prompt.md</code></pre>
+      </div>
 
-      <p><strong>Manual client setup:</strong></p>
-      <pre><code># Claude Code
-claude mcp add --transport http prosode https://prosode.dev/v1/mcp
+      <p><strong>Or pick your client directly:</strong></p>
+      <div class="client-pills" role="tablist" aria-label="MCP client setup">
+        <button type="button" class="client-pill" role="tab" aria-selected="true" data-doc-client="claude">Claude</button>
+        <button type="button" class="client-pill" role="tab" aria-selected="false" data-doc-client="chatgpt">ChatGPT</button>
+        <button type="button" class="client-pill" role="tab" aria-selected="false" data-doc-client="antigravity">Antigravity</button>
+        <button type="button" class="client-pill" role="tab" aria-selected="false" data-doc-client="gemini">Gemini CLI</button>
+        <button type="button" class="client-pill" role="tab" aria-selected="false" data-doc-client="cursor">Cursor</button>
+        <button type="button" class="client-pill" role="tab" aria-selected="false" data-doc-client="claude_code">Claude Code</button>
+        <button type="button" class="client-pill" role="tab" aria-selected="false" data-doc-client="codex">Codex CLI</button>
+        <button type="button" class="client-pill" role="tab" aria-selected="false" data-doc-client="generic">Generic MCP</button>
+      </div>
+      <p class="client-helper" id="docClientHelper">Open Settings -&gt; Connectors -&gt; Add custom connector and paste the MCP URL:</p>
+      <div class="code-box">
+        <div class="code-box-head">
+          <span class="code-box-label" id="docClientLabel">Claude (Desktop / Web)</span>
+          <div class="code-box-actions">
+            <a class="copy-btn primary hidden" id="docCursorDeeplink" href="#">Install in Cursor &#8599;</a>
+            <button type="button" class="copy-btn" id="docClientCopyBtn" data-copy-target="docClientCode" data-copy-label="Copy URL">Copy URL</button>
+          </div>
+        </div>
+        <pre><code id="docClientCode">https://prosode.dev/v1/mcp</code></pre>
+      </div>
 
-# Codex CLI
-codex mcp add prosode --url https://prosode.dev/v1/mcp
-
-# Generic Streamable HTTP JSON (.mcp.json / .cursor/mcp.json)
-{
-  "mcpServers": {
-    "prosode": {
-      "type": "http",
-      "url": "https://prosode.dev/v1/mcp"
-    }
-  }
-}</code></pre>
+      <details class="protocol-details">
+        <summary>OAuth 2.1 protocol details (RFC 9728 / 8414 / 7591)</summary>
+        <p><strong>Server URL:</strong> <code>https://prosode.dev/v1/mcp</code> (Streamable HTTP transport).</p>
+        <p>Prosode implements OAuth 2.1 with PKCE (S256), RFC 9728 Protected Resource Metadata (<code>/.well-known/oauth-protected-resource</code>), RFC 8414 Authorization Server Metadata (<code>/.well-known/oauth-authorization-server</code>), RFC 7591 Dynamic Client Registration, and Client ID Metadata Documents. Clients authorize once in the browser with zero API keys stored on disk or pasted into prompts.</p>
+      </details>
 
       <h2 id="api-key">2. API Key Fallback (curl, OpenAI SDK, n8n, scripts)</h2>
       <p>For clients that do not support OAuth 2.1, generate a Bearer key (<code>prs_live_...</code>) at <a href="/app">prosode.dev/app</a> and pass <code>Authorization: Bearer $PROSODE_API_KEY</code> to <code>POST https://prosode.dev/v1/draft</code> or <code>POST https://prosode.dev/v1/chat/completions</code>:</p>
-      <pre><code>curl https://prosode.dev/v1/draft \
+      <div class="code-box">
+        <div class="code-box-head">
+          <span class="code-box-label">POST /v1/draft (curl)</span>
+          <div class="code-box-actions">
+            <button type="button" class="copy-btn" data-copy-target="curlExampleCode" data-copy-label="Copy curl">Copy curl</button>
+          </div>
+        </div>
+        <pre><code id="curlExampleCode">curl https://prosode.dev/v1/draft \
   -H "Authorization: Bearer $PROSODE_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{
-    "model": "your_voice_slug",
+    "model": "your_style_slug",
     "notes": [
       "shipped v2.4 today",
       "p95 latency dropped 38% to 410ms",
       "changelog at https://example.com/changelog"
     ]
   }'</code></pre>
+      </div>
 
-      <h2 id="tools">3. MCP Tools</h2>
+      <h2 id="playbooks">3. Cloud Style Playbooks</h2>
+      <p>We&#x27;ve added auto-distillation in Prosode V2 Stage-1 GPU training so that a Cloud Style Playbook is generated for every writing-style model trained from cleaned user samples, with optional <code>interview_context</code> and <code>custom_rules</code>. This playbook provides guidance on how agents like Claude, ChatGPT, Google Antigravity, Codex, and Cursor should approach drafting in your style, from opener rhythm and paragraph pacing to preferred phrasing and rules to avoid, alongside LoRA weights.</p>
+      <p>Agents inspect the playbook before drafting so that upstream notes match your channel structure instead of generic outlines.</p>
+      <p>Inspect or update the playbook for any writing style at any time via REST (<code>GET</code> and <code>PATCH /v1/voices/:idOrSlug/playbook</code>) or MCP (<code>get_voice_playbook</code>, <code>update_voice_playbook</code>). To steer playbook distillation, pass <code>interview_context</code> and <code>custom_rules</code> to <code>train_voice</code>, attach a <code>playbook_rule</code> in <code>save_voice_edit</code> when correcting recurring habits, and use <code>onboard_voice</code> or <code>prosode://voice-playbook-guide</code> for guided agent onboarding.</p>
+
+      <div class="code-box">
+        <div class="code-box-head">
+          <span class="code-box-label">GET / PATCH /v1/voices/:idOrSlug/playbook (curl)</span>
+          <div class="code-box-actions">
+            <button type="button" class="copy-btn" data-copy-target="playbookCurlCode" data-copy-label="Copy curl">Copy curl</button>
+          </div>
+        </div>
+        <pre><code id="playbookCurlCode"># Read the structured Cloud Style Playbook
+curl https://prosode.dev/v1/voices/your_style_slug/playbook \
+  -H "Authorization: Bearer $PROSODE_API_KEY"
+
+# Update custom rules or structural notes
+curl -X PATCH https://prosode.dev/v1/voices/your_style_slug/playbook \
+  -H "Authorization: Bearer $PROSODE_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "custom_rules": [
+      "Open directly with the concrete point; skip warm-up greetings",
+      "Keep paragraphs under 3 sentences"
+    ]
+  }'</code></pre>
+      </div>
+
+      <h2 id="tools">4. MCP Tools, Prompts &amp; Resources</h2>
       <table>
         <thead>
           <tr><th>Tool</th><th>Mode</th><th>Description</th></tr>
         </thead>
         <tbody>
-          <tr><td><code>get_account_status</code></td><td>Read-only</td><td>Check free custom voice availability, credit balance, and voice counts.</td></tr>
-          <tr><td><code>list_voices</code></td><td>Read-only</td><td>List trained and in-progress voice models in the workspace.</td></tr>
-          <tr><td><code>preview_cleanroom</code></td><td>Read-only</td><td>Dry-run Zero-Orphan Cleanroom filtering on candidate samples before training.</td></tr>
-          <tr><td><code>train_voice</code></td><td>Write</td><td>Clean samples and train a private LoRA writing-style model (~3 minutes).</td></tr>
-          <tr><td><code>get_voice_status</code></td><td>Read-only</td><td>Poll training progress, cleanroom counts, and readiness for a voice model.</td></tr>
-          <tr><td><code>draft_in_voice</code></td><td>Generate</td><td>Render factual bullet points (<code>notes</code>) or translate <code>source_text</code> in a trained voice with anchor-recall and NLI verification.</td></tr>
-          <tr><td><code>revise_in_voice</code></td><td>Generate / Patch</td><td>Apply instant atomic replacements (<code>mode='atomic'</code>) or targeted span/paragraph re-rolls (<code>mode='reroll_span'</code>).</td></tr>
-          <tr><td><code>save_voice_edit</code></td><td>Write</td><td>Store edited, approved, or rejected drafts in cloud memory for Generation 2+ retraining.</td></tr>
+          <tr><td><code>get_account_status</code></td><td>Read-only</td><td>Check free writing style availability, credit balance, and model counts.</td></tr>
+          <tr><td><code>list_voices</code></td><td>Read-only</td><td>List trained and in-progress writing-style models in the workspace.</td></tr>
+          <tr><td><code>preview_cleanroom</code></td><td>Read-only</td><td>Dry-run Zero-Orphan Cleanroom filtering on candidate writing samples before training.</td></tr>
+          <tr><td><code>train_voice</code></td><td>Write</td><td>Clean samples and train a 100% pure-user LoRA writing style with a Cloud Style Playbook. First Standard (9B) style is free; every $10 paid style automatically trains BOTH Standard (9B) and Prosode Pro (35B Thinking) under one slug (with 1 free Gen-2 retrain for both).</td></tr>
+          <tr><td><code>enable_pro_voice</code></td><td>Write</td><td>Promote an existing ready Standard writing style to also support Prosode Pro (35B Thinking) under the exact same slug with zero downtime on Standard 9B. Free ($0) for pre-launch accounts created before December 26, 2026 00:00 UTC; $10 flat to upgrade a post-launch free-tier Standard style.</td></tr>
+          <tr><td><code>get_voice_status</code></td><td>Read-only</td><td>Poll training progress, cleanroom counts, and readiness for a writing-style model.</td></tr>
+          <tr><td><code>get_voice_playbook</code></td><td>Read-only</td><td>Fetch the distilled Cloud Style Playbook (opener rhythm, pacing, phrasing habits, and custom rules) before drafting.</td></tr>
+          <tr><td><code>update_voice_playbook</code></td><td>Write</td><td>Update a writing-style model&#x27;s Cloud Style Playbook fields or <code>custom_rules</code> without retraining.</td></tr>
+          <tr><td><code>draft_in_voice</code></td><td>Generate</td><td>Render factual bullet points (<code>notes</code>) or rewrite <code>source_text</code> in a trained writing style. Pass <code>tier: "standard"</code> (fast 9B, $3/$10 per 1M) or <code>tier: "pro"</code> (35B Thinking, $6/$20 per 1M, reports <code>usage.reasoning_tokens</code> and <code>usage.prose_tokens</code>) on the same slug.</td></tr>
+          <tr><td><code>revise_in_voice</code></td><td>Generate / Patch</td><td>Apply instant atomic replacements (<code>mode='atomic'</code>), prune unwanted sentences (<code>delete_sentences</code>), or run targeted span/paragraph re-rolls (<code>mode='reroll_span'</code>).</td></tr>
+          <tr><td><code>save_voice_edit</code></td><td>Write</td><td>Store edited, approved, or rejected drafts in cloud memory for Generation 2+ retraining, with optional <code>playbook_rule</code> to persist recurring preferences.</td></tr>
           <tr><td><code>list_voice_edits</code></td><td>Read-only</td><td>Inspect queued edits awaiting the next generation retrain.</td></tr>
-          <tr><td><code>retrain_voice</code></td><td>Write</td><td>Start a zero-downtime Generation 2+ polish retrain using 2x-weighted saved edits and optional extra samples.</td></tr>
-          <tr><td><code>delete_voice</code></td><td>Destructive</td><td>Permanently delete a voice model, its stored training samples, and its LoRA weights from R2 and D1.</td></tr>
+          <tr><td><code>retrain_voice</code></td><td>Write</td><td>Start a zero-downtime Generation 2+ polish retrain (~50s on GPU, ~2 min end-to-end) using 2x-weighted saved edits and optional extra samples.</td></tr>
+          <tr><td><code>delete_voice</code></td><td>Destructive</td><td>Permanently delete a writing-style model, its Cloud Style Playbook, its stored training samples, and its LoRA weights from R2 and D1.</td></tr>
         </tbody>
       </table>
-
-      <h2 id="discovery">4. Discovery &amp; Standards</h2>
       <ul>
+        <li><strong>MCP Prompt <code>onboard_voice</code>:</strong> Guided multi-step onboarding flow for gathering samples, capturing <code>interview_context</code> and <code>custom_rules</code>, and launching V2 training.</li>
+        <li><strong>MCP Resource <code>prosode://voice-playbook-guide</code>:</strong> Reference guide explaining how agents should read and apply Cloud Style Playbooks before calling <code>draft_in_voice</code>.</li>
+      </ul>
+
+      <h2 id="pro-tier">5. One Style, Two Engines: Standard (9B) &amp; Prosode Pro (35B Thinking)</h2>
+      <p>Every $10 paid writing style trains both engines under a single slug (one Cloud Style Playbook and edit history), so you or your agent pick the right engine per request via <code>tier: "standard"</code> or <code>tier: "pro"</code> (or <code>model: "your_slug:pro"</code> for OpenAI SDK clients):</p>
+      <table>
+        <thead>
+          <tr><th>Specification</th><th>Standard (9B)</th><th>Prosode Pro (35B Thinking)</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>Base model</td><td><code>Qwen/Qwen3.5-9B-Base</code> (pure pre-RLHF)</td><td><code>Qwen/Qwen3.5-35B-A3B</code> MoE (3B active, native <code>&lt;think&gt;</code>, FP8)</td></tr>
+          <tr><td>Best use</td><td>Emails, replies, X posts, Slack messages, daily updates</td><td>250 to 1,000+ word essays, deep dives, full AI-draft rewrites</td></tr>
+          <tr><td>First style</td><td>Free ($0) + $3 starter drafting credits</td><td>$10 upgrade on post-launch free styles; free ($0) on pre-launch accounts created before Dec 26, 2026 00:00 UTC</td></tr>
+          <tr><td>Additional paid style</td><td>$10 flat (includes both Standard 9B and Pro 35B)</td><td>Included in the same $10 paid style</td></tr>
+          <tr><td>Gen-2 retrain</td><td>1 free quality retrain included</td><td>Included on paid dual-engine styles ($10 for Gen-3+)</td></tr>
+          <tr><td>Input / Output per 1M tokens</td><td><code>$3.00 / $10.00</code></td><td><code>$6.00 / $20.00</code> (reports <code>reasoning_tokens</code> + <code>prose_tokens</code>)</td></tr>
+          <tr><td>Warm latency</td><td>2 to 5s</td><td>6 to 12s</td></tr>
+        </tbody>
+      </table>
+      <ul>
+        <li><strong>Standard (<code>tier: "standard"</code>, Qwen3.5-9B-Base):</strong> Fast pre-RLHF prose renderer built for emails, replies, X posts, Slack messages, and daily updates (2 to 5s warm). First style free, <code>$3.00 / $10.00</code> per 1M input / output tokens.</li>
+        <li><strong>Prosode Pro (<code>tier: "pro"</code>, Qwen3.5-35B-A3B Thinking FP8):</strong> 35B Mixture-of-Experts (3B active per token) with native <code>&lt;think&gt;</code> planning, Stage-0 pre-2022 human cadence + anti-slop discipline, and your private Stage-1 LoRA served in lossless FP8 on Blackwell GPUs (6 to 12s warm). Included on every <code>$10</code> paid style; free to enable via <code>POST /v1/voices/:id/enable-pro</code> or MCP <code>enable_pro_voice</code> for pre-launch accounts created before December 26, 2026 00:00 UTC ($10 flat upgrade on post-launch free styles); <code>$6.00 / $20.00</code> per 1M input / output tokens.</li>
+      </ul>
+
+      <h2 id="discovery">6. Discovery, CLI &amp; Open-Source Standards</h2>
+      <ul>
+        <li>Markdown documentation mirror: <a href="/docs.md">/docs.md</a></li>
         <li>Agent setup prompt: <a href="/agent-setup/prompt.md">/agent-setup/prompt.md</a></li>
         <li>Agent skill file: <a href="/SKILL.md">/SKILL.md</a></li>
         <li>MCP Server Card: <a href="/.well-known/mcp/server-card.json">/.well-known/mcp/server-card.json</a></li>
@@ -187,17 +464,152 @@ codex mcp add prosode --url https://prosode.dev/v1/mcp
         <li>OAuth Authorization Server Metadata: <a href="/.well-known/oauth-authorization-server">/.well-known/oauth-authorization-server</a></li>
         <li>LLMs Index: <a href="/llms.txt">/llms.txt</a></li>
         <li>Glama MCP Connector Directory: <a href="https://glama.ai/mcp/connectors/io.github.jordan-gibbs/prosode" target="_blank" rel="noopener">glama.ai/mcp/connectors/io.github.jordan-gibbs/prosode</a></li>
-        <li>Open-source repository (MIT): <a href="https://github.com/jordan-gibbs/prosode" target="_blank" rel="noopener">github.com/jordan-gibbs/prosode</a></li>
+        <li>Open-source repository &amp; self-hosting (MIT): <a href="https://github.com/jordan-gibbs/prosode" target="_blank" rel="noopener">github.com/jordan-gibbs/prosode</a></li>
       </ul>
 
-      <h2 id="support">5. Safety &amp; Scope</h2>
-      <p>Prosode only manages your private writing-style models and generates draft text inside your workspace. It has no tools that send emails, publish social posts, or write to external services on your behalf. For help, visit <a href="/support">prosode.dev/support</a> or email <a href="mailto:hello@prosode.dev">hello@prosode.dev</a>.</p>
+      <h2 id="support">7. Privacy, Safety &amp; Scope</h2>
+      <p>Your writing samples train only your private LoRA adapter on ephemeral GPUs, are never pooled across customers, and can be deleted anytime via <a href="/app">/app</a> or <code>delete_voice</code>. Prosode only manages your private writing style models and generates draft text inside your workspace. It has no tools that send emails, publish social posts, or write to external services on your behalf. For help, visit <a href="/support">prosode.dev/support</a> or email <a href="mailto:hello@prosode.dev">hello@prosode.dev</a>.</p>
     </article>
   </main>
 
   <footer>
-    <span>Thalient Labs Inc. · prosode.dev</span>
-    <span><a href="/support">Support</a> · <a href="/privacy">Privacy</a> · <a href="/terms">Terms</a></span>
+    <span>Thalient Labs Inc. · prosode.dev · <a href="/author/jordan-gibbs">Jordan Gibbs</a></span>
+    <span><a href="/tools">Tools</a> · <a href="/vs">Comparisons</a> · <a href="/demo">Blind Test</a> · <a href="/docs.md">docs.md</a> · <a href="/support">Support</a> · <a href="/privacy">Privacy</a> · <a href="/terms">Terms</a></span>
   </footer>
+
+  <script>
+    (function () {
+      const CURSOR_CONFIG = JSON.stringify({ mcpServers: { prosode: { url: "https://prosode.dev/v1/mcp" } } }, null, 2);
+      const GENERIC_CONFIG = JSON.stringify({ mcpServers: { prosode: { type: "http", url: "https://prosode.dev/v1/mcp" } } }, null, 2);
+      let cursorDeeplink = "https://prosode.dev/agent-setup/prompt.md";
+      try {
+        cursorDeeplink = "cursor://anysphere.cursor-deeplink/mcp/install?name=prosode&config=" +
+          encodeURIComponent(btoa(JSON.stringify({ url: "https://prosode.dev/v1/mcp" })));
+      } catch (_err) {}
+
+      const CLIENTS = {
+        claude: {
+          label: "Claude (Desktop / Web)",
+          helper: "Open Settings -> Connectors -> Add custom connector and paste the MCP URL:",
+          code: "https://prosode.dev/v1/mcp",
+          copyLabel: "Copy URL",
+          showCursor: false
+        },
+        chatgpt: {
+          label: "ChatGPT",
+          helper: "Open Settings -> Connectors / Developer Mode, add a custom connector, and paste:",
+          code: "https://prosode.dev/v1/mcp",
+          copyLabel: "Copy URL",
+          showCursor: false
+        },
+        antigravity: {
+          label: "Google Antigravity (MCP JSON)",
+          helper: "Add Prosode to your Google Antigravity MCP config, then approve Browser OAuth 2.1 once (zero API keys):",
+          code: GENERIC_CONFIG,
+          copyLabel: "Copy config",
+          showCursor: false
+        },
+        gemini: {
+          label: "Gemini CLI",
+          helper: "Install the Prosode extension from your terminal:",
+          code: "gemini extensions install https://github.com/jordan-gibbs/prosode",
+          copyLabel: "Copy command",
+          showCursor: false
+        },
+        cursor: {
+          label: "Cursor (.cursor/mcp.json)",
+          helper: "Install in 1 click below, or add this to .cursor/mcp.json:",
+          code: CURSOR_CONFIG,
+          copyLabel: "Copy config",
+          showCursor: true
+        },
+        claude_code: {
+          label: "Claude Code",
+          helper: "Run in your terminal, then approve the browser OAuth prompt:",
+          code: "claude mcp add --transport http prosode https://prosode.dev/v1/mcp",
+          copyLabel: "Copy command",
+          showCursor: false
+        },
+        codex: {
+          label: "Codex CLI",
+          helper: "Register Prosode and complete browser OAuth login:",
+          code: "codex mcp add prosode --url https://prosode.dev/v1/mcp\ncodex mcp login prosode",
+          copyLabel: "Copy commands",
+          showCursor: false
+        },
+        generic: {
+          label: "Streamable HTTP MCP JSON",
+          helper: "Add to your client's MCP configuration file (Antigravity, Windsurf, VS Code, or any MCP host):",
+          code: GENERIC_CONFIG,
+          copyLabel: "Copy config",
+          showCursor: false
+        }
+      };
+
+      const helperEl = document.getElementById("docClientHelper");
+      const labelEl = document.getElementById("docClientLabel");
+      const codeEl = document.getElementById("docClientCode");
+      const copyBtn = document.getElementById("docClientCopyBtn");
+      const cursorLink = document.getElementById("docCursorDeeplink");
+      if (cursorLink) cursorLink.href = cursorDeeplink;
+
+      function renderClient(key) {
+        const item = CLIENTS[key] || CLIENTS.claude;
+        document.querySelectorAll(".client-pill[data-doc-client]").forEach((btn) => {
+          btn.setAttribute("aria-selected", btn.dataset.docClient === key ? "true" : "false");
+        });
+        if (helperEl) helperEl.textContent = item.helper;
+        if (labelEl) labelEl.textContent = item.label;
+        if (codeEl) codeEl.textContent = item.code;
+        if (copyBtn) {
+          copyBtn.dataset.copyLabel = item.copyLabel;
+          copyBtn.textContent = item.copyLabel;
+          copyBtn.classList.remove("copied");
+        }
+        if (cursorLink) cursorLink.classList.toggle("hidden", !item.showCursor);
+      }
+
+      document.querySelectorAll(".client-pill[data-doc-client]").forEach((btn) => {
+        btn.addEventListener("click", () => renderClient(btn.dataset.docClient));
+      });
+
+      function copyText(text, btn) {
+        const fallbackCopy = () => {
+          const ta = document.createElement("textarea");
+          ta.value = text;
+          ta.style.position = "fixed";
+          ta.style.opacity = "0";
+          document.body.appendChild(ta);
+          ta.select();
+          try { document.execCommand("copy"); } catch (_e) {}
+          document.body.removeChild(ta);
+        };
+        const done = () => {
+          const orig = btn.dataset.copyLabel || "Copy";
+          btn.textContent = "Copied!";
+          btn.classList.add("copied");
+          setTimeout(() => {
+            btn.textContent = btn.dataset.copyLabel || orig;
+            btn.classList.remove("copied");
+          }, 1500);
+        };
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(text).then(done).catch(() => { fallbackCopy(); done(); });
+        } else {
+          fallbackCopy();
+          done();
+        }
+      }
+
+      document.querySelectorAll("[data-copy-target]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const target = document.getElementById(btn.dataset.copyTarget);
+          copyText(target ? target.textContent || "" : "", btn);
+        });
+      });
+
+      renderClient("claude");
+    })();
+  </script>
 </body>
 </html>

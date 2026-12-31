@@ -25,17 +25,17 @@ if str(ENGINE_DIR) not in sys.path:
 import cleanroom  # noqa: E402
 
 SERVER_NAME = "prosode-local"
-SERVER_VERSION = "2.0.0"
+SERVER_VERSION = "0.6.0"
 PROTOCOL_VERSION = "2025-11-25"
 
 INSTRUCTIONS = (
-    "Self-hosted Prosode V2 voice LoRA MCP server (Two-Layer Architecture: pure-user pre-RLHF LoRA + distilled Voice Playbook). "
-    "Before drafting, call get_voice_playbook to inspect the voice's post anatomy and bullet-prep rules. "
-    "Pass choppy 5-12 word telegraphic fragments in notes (NEVER pre-written polished sentences, which cause verbatim echoing) "
-    "with an explicit subject (I, you, they, @handle, or exact name) on EVERY bullet so POV never flips, "
-    "define unfamiliar product/brand names or jargon in glossary, and pass return_candidates: 2+ (4 for non-English). "
-    "Inspect faithfulness.issues and dropped_bullets before showing the user. "
-    "Never rewrite Prosode output with a chat LLM; use revise_in_voice (atomic, delete_sentences, or reroll_span with positive replacement_facts)."
+    "Self-hosted Prosode V3 writing-style LoRA MCP server (Two-Layer Architecture: pure-user pre-RLHF Standard 9B / Pro 35B LoRA + distilled Voice Playbook). "
+    "Before calling draft_in_voice, call get_voice_playbook so you organize notes in the author's exact post anatomy, recommended_params (person, audience, tense, register), and custom rules. "
+    "Lock POV, readership, tense, and intent cleanly via person ('auto'|'I'|'we'|'none'), audience ('auto'|'public'|'direct'|'team' or short readership string - defaults 'public' on posts/articles to block client-email 'you'/'your' leaks), tense ('auto'|'past'|'present'|'future'), goal (<=200 chars), and register ('auto'|'casual'|'plain'|'technical'|'formal') instead of stuffing framing instructions into notes. "
+    "Prefer mode='notes' with naked, choppy 5-12 word telegraphic fact bullets (string or array of strings; NEVER full polished AI sentences, meta-writing prefixes like 'Bottom line:'/'Takeaway:', filler intros/outros, or contrast templates like 'It's not X, it's Y'). "
+    "Include an explicit subject (I, you, they, @handle, or exact name) on EVERY bullet so POV never flips, define unfamiliar product/brand names or jargon in glossary, pass return_candidates: 2-4 on ONE call, and pass person='none', no_anecdotes=true, and strict=true for impersonal explainers/FAQs. "
+    "Inspect faithfulness.issues, dropped_bullets, and warnings before showing the user. "
+    "Never rewrite Prosode output into new full sentences with a chat LLM; use revise_in_voice (mode='atomic' / 'delete_sentences' for 1-4 word micro-patches and filler pruning, or mode='reroll_span' with positive replacement_facts and/or avoid for sentence-level rewrites)."
 )
 
 TOOLS = [
@@ -46,7 +46,7 @@ TOOLS = [
     },
     {
         "name": "get_voice_playbook",
-        "description": "Read the auto-distilled Prosode V2 Voice Playbook (post anatomy, bullet-prep rules, exemplars, Skill Markdown) from a local adapter's prosode_meta.json.",
+        "description": "Read the auto-distilled Prosode V3 Voice Playbook (post anatomy, bullet-prep rules, recommended_params, exemplars, Skill Markdown) from a local adapter's prosode_meta.json.",
         "inputSchema": {
             "type": "object",
             "required": ["voice"],
@@ -70,21 +70,94 @@ TOOLS = [
     },
     {
         "name": "draft_in_voice",
-        "description": "Render choppy 5-12 word telegraphic notes (preferred) or translate complete factual source_text 1-to-1 into a local Prosode V2 voice LoRA.",
+        "description": "Render naked choppy 5-12 word telegraphic notes (preferred; string or array of strings) or translate complete factual source_text 1-to-1 into a local Prosode V3 writing-style LoRA with anchor-recall, framing locks, and NLI faithfulness verification.",
         "inputSchema": {
             "type": "object",
             "required": ["voice"],
             "properties": {
                 "voice": {"type": "string", "description": "Adapter folder name inside PROSODE_ADAPTERS_DIR or absolute path."},
-                "notes": {"type": "string", "description": "Choppy 5-12 word telegraphic fact bullets with explicit subjects on every bullet (preferred)."},
+                "notes": {
+                    "oneOf": [
+                        {"type": "string"},
+                        {"type": "array", "items": {"type": "string"}},
+                    ],
+                    "description": "Choppy 5-12 word telegraphic fact bullets (string or array of strings) with explicit subjects on every bullet (preferred; never polished AI sentences).",
+                },
                 "source_text": {"type": "string", "description": "Complete factual draft for 1-to-1 voice translation."},
+                "mode": {
+                    "type": "string",
+                    "enum": ["auto", "translate", "rephrase", "notes"],
+                    "default": "auto",
+                    "description": "Optional mode: 'auto' (default), 'translate' (alias 'rephrase'), or 'notes'.",
+                },
                 "format": {"type": "string", "default": "auto"},
-                "context": {"type": "string"},
+                "context": {"type": "string", "description": "Optional background context (up to 32k tokens)."},
                 "glossary": {"type": "object", "additionalProperties": {"type": "string"}},
-                "person": {"type": "string", "enum": ["first", "second", "third"]},
+                "protected_spans": {
+                    "type": "array",
+                    "items": {"type": "string", "maxLength": 300},
+                    "maxItems": 40,
+                    "description": "Verbatim spans (links, inline code, names, exact figures) that must appear unchanged.",
+                },
+                "avoid": {
+                    "type": "array",
+                    "items": {"type": "string", "maxLength": 300},
+                    "maxItems": 40,
+                    "description": "Phrases or claims from prior attempts that must not return (enforced via ranking/retry, never injected into prompt).",
+                },
+                "banned_strings": {
+                    "type": "array",
+                    "items": {"type": "string", "maxLength": 200},
+                    "maxItems": 40,
+                    "description": "Strings or words forbidden in the output (enforced via ranking/retry).",
+                },
+                "person": {
+                    "type": "string",
+                    "enum": ["auto", "I", "we", "none"],
+                    "default": "auto",
+                    "description": "Pronoun perspective lock: 'auto', 'I' (first-person singular), 'we' (first-person plural), or 'none' (third-person).",
+                },
+                "audience": {
+                    "type": "string",
+                    "default": "auto",
+                    "maxLength": 120,
+                    "description": "Reader/audience lock: 'auto', 'public' (blocks unprompted 'you'/'your' client-email leaks), 'direct', 'team', or short readership string.",
+                },
+                "tense": {
+                    "type": "string",
+                    "enum": ["auto", "past", "present", "future"],
+                    "default": "auto",
+                    "description": "Grammatical tense lock: 'auto', 'past', 'present', or 'future'.",
+                },
+                "goal": {
+                    "type": "string",
+                    "maxLength": 200,
+                    "description": "Optional short communicative intent (<=200 chars) kept separate from factual notes.",
+                },
+                "register": {
+                    "type": "string",
+                    "enum": ["auto", "casual", "plain", "technical", "formal"],
+                    "default": "auto",
+                    "description": "Tone/formality register lock: 'auto', 'casual', 'plain', 'technical', or 'formal'.",
+                },
+                "no_anecdotes": {
+                    "type": "boolean",
+                    "description": "Suppress personal anecdotes or ungrounded stories.",
+                },
+                "strict": {
+                    "type": "boolean",
+                    "default": False,
+                    "description": "When true, auto-retries or prunes unsupported claims and runs full bidirectional sentence_audit.",
+                },
+                "sentence_audit": {
+                    "type": "boolean",
+                    "default": False,
+                    "description": "When true, returns full sentence-by-sentence bidirectional NLI meaning-drift report in faithfulness.sentence_audit.",
+                },
                 "target_words": {"type": "integer", "minimum": 3, "maximum": 2000},
-                "max_words": {"type": "integer", "minimum": 3, "maximum": 2000},
+                "max_words": {"type": "integer", "minimum": 3, "maximum": 4000},
                 "max_chars": {"type": "integer", "minimum": 20, "maximum": 20000},
+                "max_tokens": {"type": "integer", "minimum": 16, "maximum": 4096},
                 "return_candidates": {"type": "integer", "minimum": 1, "maximum": 4, "default": 2},
             },
             "additionalProperties": False,
@@ -92,13 +165,14 @@ TOOLS = [
     },
     {
         "name": "revise_in_voice",
-        "description": "Fix a draft with atomic replacements, sentence deletions, or targeted span re-rolling (pass positive replacement_facts only).",
+        "description": "Fix a draft with atomic replacements, sentence deletions, or targeted span/full re-rolling (pass positive replacement_facts and/or avoid only; never pass editing instructions).",
         "inputSchema": {
             "type": "object",
             "required": ["voice", "draft"],
             "properties": {
                 "voice": {"type": "string"},
                 "draft": {"type": "string"},
+                "source_text": {"type": "string"},
                 "mode": {"type": "string", "enum": ["atomic", "delete_sentences", "reroll_span", "reroll_full"]},
                 "replacements": {
                     "type": "array",
@@ -112,13 +186,36 @@ TOOLS = [
                         },
                     },
                 },
-                "deletions": {"type": "array", "items": {"type": "string"}},
-                "delete_sentences": {"type": "array", "items": {"type": "string"}},
-                "delete_sentence_indices": {"type": "array", "items": {"type": "integer"}},
+                "deletions": {"type": "array", "items": {"type": "string", "maxLength": 4000}, "maxItems": 50},
+                "delete_sentences": {
+                    "type": "array",
+                    "items": {"oneOf": [{"type": "integer", "minimum": 0}, {"type": "string"}]},
+                    "maxItems": 50,
+                },
+                "delete_sentence_indices": {"type": "array", "items": {"type": "integer", "minimum": 0}, "maxItems": 50},
                 "target_span": {"type": "string"},
                 "paragraph_index": {"type": "integer"},
                 "replacement_facts": {"type": "string"},
+                "fix_facts": {"type": "string"},
+                "format": {"type": "string", "default": "auto"},
+                "context": {"type": "string"},
                 "glossary": {"type": "object", "additionalProperties": {"type": "string"}},
+                "protected_spans": {"type": "array", "items": {"type": "string", "maxLength": 300}, "maxItems": 40},
+                "avoid": {"type": "array", "items": {"type": "string", "maxLength": 300}, "maxItems": 40},
+                "banned_strings": {"type": "array", "items": {"type": "string", "maxLength": 200}, "maxItems": 40},
+                "person": {"type": "string", "enum": ["auto", "I", "we", "none"], "default": "auto"},
+                "audience": {"type": "string", "default": "auto", "maxLength": 120},
+                "tense": {"type": "string", "enum": ["auto", "past", "present", "future"], "default": "auto"},
+                "goal": {"type": "string", "maxLength": 200},
+                "register": {"type": "string", "enum": ["auto", "casual", "plain", "technical", "formal"], "default": "auto"},
+                "no_anecdotes": {"type": "boolean"},
+                "strict": {"type": "boolean", "default": False},
+                "sentence_audit": {"type": "boolean", "default": False},
+                "target_words": {"type": "integer", "minimum": 3, "maximum": 2000},
+                "max_words": {"type": "integer", "minimum": 3, "maximum": 4000},
+                "max_chars": {"type": "integer", "minimum": 20, "maximum": 20000},
+                "max_tokens": {"type": "integer", "minimum": 16, "maximum": 4096},
+                "return_candidates": {"type": "integer", "minimum": 1, "maximum": 4, "default": 1},
             },
             "additionalProperties": False,
         },
@@ -201,39 +298,109 @@ def _call_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
 
     if name == "draft_in_voice":
         voice_id, adapter_path = _resolve_adapter(args["voice"])
-        if not (args.get("notes") or args.get("source_text")):
+        raw_notes = args.get("notes")
+        if isinstance(raw_notes, list):
+            notes_text = "\n".join(
+                (ln if ln.lstrip().startswith(("-", "*")) else f"- {ln}")
+                for ln in (str(x).strip() for x in raw_notes)
+                if ln
+            )
+        else:
+            notes_text = str(raw_notes or "").strip()
+        source_text = str(args.get("source_text") or "").strip()
+        if not (notes_text or source_text):
             raise ValueError("Provide either 'notes' (choppy telegraphic bullets) or 'source_text'.")
         payload: dict[str, Any] = {
             "voice_id": voice_id,
             "adapter_key": adapter_path,
             "format": args.get("format", "auto"),
         }
-        if args.get("notes"):
-            payload["facts"] = args["notes"]
-        if args.get("source_text"):
-            payload["source_text"] = args["source_text"]
-        for opt in ("context", "glossary", "person", "target_words", "max_words", "max_chars", "return_candidates"):
+        if notes_text:
+            payload["facts"] = notes_text
+        if source_text:
+            payload["source_text"] = source_text
+        req_mode = args.get("mode")
+        if req_mode is not None:
+            norm_mode = str(req_mode).strip().lower()
+            payload["mode"] = "translate" if norm_mode == "rephrase" else norm_mode
+        for opt in (
+            "context",
+            "glossary",
+            "protected_spans",
+            "avoid",
+            "banned_strings",
+            "person",
+            "audience",
+            "tense",
+            "goal",
+            "register",
+            "no_anecdotes",
+            "strict",
+            "sentence_audit",
+            "target_words",
+            "max_words",
+            "max_chars",
+            "max_tokens",
+            "return_candidates",
+        ):
             if opt in args and args[opt] is not None:
                 payload[opt] = args[opt]
         return _post_engine("/infer", payload)
 
     if name == "revise_in_voice":
         voice_id, adapter_path = _resolve_adapter(args["voice"])
+        draft_text = str(args["draft"])
         payload = {
             "voice_id": voice_id,
             "adapter_key": adapter_path,
-            "draft": args["draft"],
+            "draft": draft_text,
         }
+        req_mode = args.get("mode")
+        if req_mode is not None:
+            norm_mode = str(req_mode).strip().lower()
+            payload["mode"] = "atomic" if norm_mode == "delete_sentences" else norm_mode
+
+        merged_reps: list[dict[str, Any]] = list(args.get("replacements") or [])
+        for del_str in args.get("deletions") or []:
+            if str(del_str):
+                merged_reps.append({"find": str(del_str), "replace": ""})
+        sent_list: list[str] | None = None
+        for idx_or_str in list(args.get("delete_sentence_indices") or []) + list(args.get("delete_sentences") or []):
+            if isinstance(idx_or_str, int):
+                if sent_list is None:
+                    sent_list = cleanroom.split_sentences(draft_text)
+                if 0 <= idx_or_str < len(sent_list):
+                    merged_reps.append({"find": sent_list[idx_or_str], "replace": ""})
+            elif str(idx_or_str).strip():
+                merged_reps.append({"find": str(idx_or_str), "replace": ""})
+        if merged_reps:
+            payload["replacements"] = merged_reps
+
         for opt in (
-            "mode",
-            "replacements",
-            "deletions",
-            "delete_sentences",
-            "delete_sentence_indices",
+            "source_text",
             "target_span",
             "paragraph_index",
             "replacement_facts",
+            "fix_facts",
+            "format",
+            "context",
             "glossary",
+            "protected_spans",
+            "avoid",
+            "banned_strings",
+            "person",
+            "audience",
+            "tense",
+            "goal",
+            "register",
+            "no_anecdotes",
+            "strict",
+            "sentence_audit",
+            "target_words",
+            "max_words",
+            "max_chars",
+            "max_tokens",
+            "return_candidates",
         ):
             if opt in args and args[opt] is not None:
                 payload[opt] = args[opt]

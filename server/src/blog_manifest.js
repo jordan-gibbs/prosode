@@ -6,107 +6,107 @@
 export const BLOG_POSTS = [
   {
     "slug": "fine-tune-ai-on-your-writing-style",
-    "title": "How to Fine-Tune AI on Your Writing Style in 3 Minutes",
+    "title": "How to Fine-Tune AI on Your Writing Style in ~2 Minutes",
     "category": "Guides",
-    "description": "Learn how to fine-tune a private AI model on 20-200 real emails, posts, or articles in 3 minutes using pre-RLHF base weights. First voice and $1 credits free.",
+    "description": "Learn how to fine-tune a private AI model on 20-200 real emails, posts, or articles in ~50s on GPU (~2 min end-to-end) using pre-RLHF base weights. First Standard 9B style and $3 credits free.",
     "published_date": "2026-12-06",
-    "updated_date": "2026-12-06"
+    "updated_date": "2026-12-26"
   },
   {
     "slug": "fine-tuning-vs-system-prompts-brand-voice",
     "title": "Fine-Tuning vs System Prompts for Brand Voice (2026 Guide)",
     "category": "Comparison",
-    "description": "Compare fine-tuning, system prompts, and RAG for brand voice. See when weight-level voice models beat prompt rules on tone, drift, and per-token cost.",
+    "description": "Compare fine-tuning, system prompts, and RAG for brand writing style. See when weight-level writing-style models beat prompt rules on tone, drift, and per-token cost.",
     "published_date": "2026-12-06",
-    "updated_date": "2026-12-06"
+    "updated_date": "2026-12-29"
   },
   {
     "slug": "why-ai-sounds-like-ai-rlhf-vs-base-models",
     "title": "Why ChatGPT Sounds Like AI: RLHF vs Pre-RLHF Base Models",
     "category": "Engineering",
-    "description": "See why RLHF flattens human writing into robotic assistant prose and why fine-tuning pure pre-RLHF base weights like Qwen3.5-9B-Base restores your voice.",
+    "description": "See why RLHF flattens human writing into robotic assistant prose and why fine-tuning pure pre-RLHF base weights like Qwen3.5-9B-Base restores your real writing style.",
     "published_date": "2026-12-06",
-    "updated_date": "2026-12-09"
+    "updated_date": "2026-12-29"
   },
   {
     "slug": "mcp-server-writing-style-claude-cursor",
-    "title": "Connect a Private Writing Voice to Claude and Cursor via MCP",
+    "title": "Connect a Private Writing-Style Model to Claude and Cursor via MCP",
     "category": "Engineering",
-    "description": "Use Prosode's remote MCP server with Browser OAuth 2.1 at prosode.dev/v1/mcp to write in your fine-tuned private voice inside Claude Desktop and Cursor.",
+    "description": "Use Prosode's remote MCP server with Browser OAuth 2.1 at prosode.dev/v1/mcp to write in your fine-tuned private writing style inside Claude Desktop and Cursor.",
     "published_date": "2026-12-06",
-    "updated_date": "2026-12-06"
+    "updated_date": "2026-12-29"
   },
   {
     "slug": "train-ai-on-sent-gmail-emails",
     "title": "How to Train a Private AI Model on Your Sent Gmail Emails",
     "category": "Playbooks",
-    "description": "Turn 20-200 real sent Gmail emails into a private fine-tuned AI voice in 3 minutes. Clean threads, avoid AI clichés, and start free with $1 credits.",
+    "description": "Turn 20-200 real sent Gmail emails into a private fine-tuned AI style in ~50s on GPU (~2 min end-to-end). Clean threads, avoid AI clichés, and start free with $3 credits.",
     "published_date": "2026-12-06",
-    "updated_date": "2026-12-06"
+    "updated_date": "2026-12-29"
   },
   {
     "slug": "ai-cold-email-voice-clone-outbound",
-    "title": "Clone Your Founder Voice for Outbound Cold Emails With AI",
+    "title": "Match Your Founder Writing Style for Outbound Cold Emails With AI",
     "category": "Playbooks",
-    "description": "Stop sending robotic AI cold emails. Fine-tune a private voice model on 20-200 winning emails and scale via OpenAI-compatible API at $1.20/$4.50 per 1M.",
+    "description": "Stop sending robotic AI cold emails. Fine-tune a private writing-style model on 20-200 winning emails and scale via OpenAI-compatible API at $3/$10 per 1M (Standard 9B) or $6/$20 (Pro 35B).",
     "published_date": "2026-12-06",
-    "updated_date": "2026-12-06"
+    "updated_date": "2026-12-29"
   },
   {
     "slug": "train-ai-on-linkedin-posts-substack",
     "title": "Train AI on Your LinkedIn Posts and Substack Without AI Slop",
     "category": "Playbooks",
-    "description": "Fine-tune a private AI model on 20-200 LinkedIn posts and Substack essays in 3 minutes. Keep your hooks, pacing, and edge without generic AI clichés.",
+    "description": "Fine-tune a private AI model on 20-200 LinkedIn posts and Substack essays in ~2 minutes. Keep your hooks, pacing, and edge without generic AI clichés.",
     "published_date": "2026-12-06",
-    "updated_date": "2026-12-06"
+    "updated_date": "2026-12-26"
   },
   {
     "slug": "multi-client-brand-voice-ai-agencies",
-    "title": "How Ghostwriting Agencies Manage Private AI Voices Per Client",
+    "title": "How Ghostwriting Agencies Manage Private Client Writing Styles",
     "category": "Playbooks",
-    "description": "Replace fragile prompt folders with isolated fine-tuned AI voices for every agency client. First voice free, $10 per extra client voice, MCP and API ready.",
+    "description": "Replace fragile prompt folders with isolated fine-tuned writing-style LoRAs for every agency client. First model free, $10 per extra client style, MCP and API ready.",
     "published_date": "2026-12-06",
-    "updated_date": "2026-12-06"
+    "updated_date": "2026-12-29"
   },
   {
     "slug": "custom-lora-voice-adapter-openai-api",
-    "title": "Ship Custom LoRA Voice Models via an OpenAI-Compatible API",
+    "title": "Ship Custom Writing-Style LoRA Models via an OpenAI-Compatible API",
     "category": "Engineering",
-    "description": "Compare DIY QLoRA hosting with Prosode's OpenAI-compatible voice API. Train Qwen3.5-9B-Base in 3 minutes with 32k context at $1.20/$4.50 per 1M tokens.",
+    "description": "Compare DIY QLoRA hosting with Prosode's OpenAI-compatible writing-style API. Train Qwen3.5-9B-Base in ~50s on GPU (~2 min end-to-end) with 32k context at $3/$10 per 1M (Standard) or $6/$20 (Pro 35B).",
     "published_date": "2026-12-06",
-    "updated_date": "2026-12-06"
+    "updated_date": "2026-12-29"
   },
   {
     "slug": "how-many-samples-to-fine-tune-writing-style",
     "title": "How Many Writing Samples Do You Need to Fine-Tune an LLM?",
     "category": "Guides",
-    "description": "See why 20-200 clean human writing samples beat huge noisy datasets for voice fine-tuning, how to avoid overfitting, and when to run a Gen-2 retrain.",
+    "description": "See why 20-200 clean human writing samples beat huge noisy datasets for writing-style fine-tuning, how to avoid overfitting, and when to run a Gen-2 retrain.",
     "published_date": "2026-12-06",
-    "updated_date": "2026-12-06"
+    "updated_date": "2026-12-29"
   },
   {
     "slug": "ai-humanizers-vs-personal-voice-fine-tuning",
-    "title": "AI Humanizers vs. Personal Voice Fine-Tuning: Why Paraphrasing Fails",
+    "title": "AI Humanizers vs. Personal Writing-Style Fine-Tuning: Why Paraphrasing Fails",
     "category": "Comparison",
-    "description": "Compare commercial AI humanizer paraphrasers against 3-minute pre-RLHF voice LoRAs using blind detector data, slop scores, and 97.5% factual retention.",
+    "description": "Compare commercial AI humanizer paraphrasers against ~2-minute pre-RLHF writing-style LoRAs using blind detector data, slop scores, and 97.5% factual retention.",
     "published_date": "2026-12-09",
-    "updated_date": "2026-12-09"
+    "updated_date": "2026-12-29"
   },
   {
     "slug": "why-claude-styles-chatgpt-custom-instructions-drift",
     "title": "Why Claude Styles and ChatGPT Custom Instructions Drift After 300 Words",
     "category": "Engineering",
-    "description": "See why Claude Styles, Projects, and ChatGPT Custom Instructions revert to uniform AI prose past 300 words, and how weight-level pre-RLHF voice models stop drift.",
+    "description": "See why Claude Styles, Projects, and ChatGPT Custom Instructions revert to uniform AI prose past 300 words, and how weight-level pre-RLHF writing-style models stop drift.",
     "published_date": "2026-12-09",
-    "updated_date": "2026-12-09"
+    "updated_date": "2026-12-29"
   },
   {
     "slug": "two-model-writing-stack-mcp-voice-renderer",
-    "title": "The Two-Model Writing Stack: Frontier Reasoning Plus a Voice LoRA MCP",
+    "title": "The Two-Model Writing Stack: Frontier Reasoning Plus a Writing-Style LoRA MCP",
     "category": "Engineering",
     "description": "Separate frontier LLM reasoning from pre-RLHF prose rendering over Streamable HTTP MCP with Browser OAuth 2.1, K-anchor verification, and atomic revisions.",
     "published_date": "2026-12-09",
-    "updated_date": "2026-12-09"
+    "updated_date": "2026-12-29"
   },
   {
     "slug": "brand-voice-api-prosode-vs-jasper-writer-openai-finetuning",
@@ -114,6 +114,46 @@ export const BLOG_POSTS = [
     "category": "Comparison",
     "description": "Architectural and cost comparison of Prosode, Jasper Brand Voice, Writer.com, and OpenAI Fine-Tuning API for production brand voice, cadence fidelity, and unit economics.",
     "published_date": "2026-12-09",
-    "updated_date": "2026-12-09"
+    "updated_date": "2026-12-26"
+  },
+  {
+    "slug": "blader-humanizer-vs-voice-md-lora-pangram-4-2",
+    "title": "blader/humanizer vs VOICE.md vs Writing-Style LoRAs on Pangram 4.2 (2026 Benchmark)",
+    "category": "Comparison",
+    "description": "Dec 28, 2026 benchmark: blader/humanizer v5.0.2 vs 5-sample VOICE.md vs Prosode 9B/35B LoRAs on live Pangram 4.2 detection and blind GPT-5.4 quality.",
+    "published_date": "2026-12-28",
+    "updated_date": "2026-12-30"
+  },
+  {
+    "slug": "voice-md-claude-md-soul-md-style-files-benchmark-2026",
+    "title": "VOICE.md, CLAUDE.md, SOUL.md & STYLE.md: Markdown Style Files vs. Writing-Style LoRAs (2026)",
+    "category": "Engineering",
+    "description": "Compare VOICE.md, CLAUDE.md, SOUL.md, STYLE.md, and blader/humanizer against pre-RLHF writing-style LoRAs using Dec 2026 benchmark, token, and drift data.",
+    "published_date": "2026-12-29",
+    "updated_date": "2026-12-29"
+  },
+  {
+    "slug": "fine-tune-llm-writing-style-local-gpu-vs-hosted-2026",
+    "title": "How to Fine-Tune an LLM on Your Writing Style in 2026: Local 8 GB GPU vs. Hosted LoRA",
+    "category": "Guides",
+    "description": "Engineering guide to fine-tuning a pre-RLHF Qwen3.5-9B-Base LoRA on 20-200 real text samples: local 8 GB GPU QLoRA + llama.cpp vs. hosted serverless API.",
+    "published_date": "2026-12-29",
+    "updated_date": "2026-12-29"
+  },
+  {
+    "slug": "faithfulness-dpo-vs-best-of-n-bidirectional-nli-writing-lora-2026",
+    "title": "Why Faithfulness DPO Backfired on Our Writing-Style LoRA (and How Best-of-6 Reranking Cut Hallucinations)",
+    "category": "Engineering",
+    "description": "First-party Qwen3.5-9B-Base experiment comparing SFT, Faithfulness DPO, ReST-EM, and Best-of-6 reranking, plus production bidirectional NLI sentence audits.",
+    "published_date": "2026-12-30",
+    "updated_date": "2026-12-30"
+  },
+  {
+    "slug": "claude-md-skill-md-mcp-agent-writing-stack-2026",
+    "title": "The 3-Layer Agent Writing Stack: Lean CLAUDE.md, Progressive-Disclosure SKILL.md, and Writing-Style MCP",
+    "category": "Guides",
+    "description": "Practical 2026 architecture guide for wiring lean CLAUDE.md, on-demand SKILL.md, and Streamable HTTP writing-style MCP across Claude Code, Cursor, Codex, and Obsidian.",
+    "published_date": "2026-12-30",
+    "updated_date": "2026-12-30"
   }
 ];

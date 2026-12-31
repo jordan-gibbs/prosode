@@ -16,7 +16,7 @@ npx wrangler kv namespace create WAITLIST
 npx wrangler kv namespace create INFER_SANDBOX
 ```
 
-Paste the generated IDs and your `account_id` into `server/wrangler.jsonc`, then apply migrations:
+Paste the generated IDs and your `account_id` into `server/wrangler.jsonc`, then apply all migrations (`0001_init.sql` through `0009_mcp_calls_telemetry.sql`):
 
 ```bash
 npx wrangler d1 migrations apply prosode-db --remote
@@ -32,10 +32,12 @@ npx wrangler r2 object put prosode-adapters/runtime/daytona_train_job.py --file 
 npx wrangler r2 object put prosode-adapters/runtime/daytona_infer_server.py --file ../engine/daytona_infer_server.py --remote
 ```
 
+Note: Self-hosters use public `Qwen/Qwen3.5-9B-Base` (Standard) and `Qwen/Qwen3.5-35B-A3B` (Pro 35B, configurable via `HEAVY_BASE_MODEL` / `DAYTONA_HEAVY_MODEL` in `wrangler.jsonc`). Leave `PROSODE_HEAVY_STAGE0_R2_KEY` unset unless you host your own optional stage-0 base adapter in R2.
+
 ## 3. Set Worker Secrets
 
 ```bash
-# Daytona Cold-GPU orchestration ($0/hr idle by default)
+# Daytona Cold-GPU orchestration ($0/hr idle by default, spot-first ladder)
 npx wrangler secret put DAYTONA_API_KEY
 
 # Internal Worker <-> GPU Sandbox auth (use 32-byte random hex)
@@ -54,6 +56,13 @@ npx wrangler secret put CLERK_JWKS_URL
 npx wrangler secret put CLERK_SECRET_KEY
 ```
 
+Optional secrets for billing and email:
+```bash
+npx wrangler secret put STRIPE_SECRET_KEY
+npx wrangler secret put STRIPE_WEBHOOK_SECRET
+npx wrangler secret put RESEND_API_KEY
+```
+
 ## 4. Deploy and Verify
 
 ```bash
@@ -62,3 +71,14 @@ curl https://your-prosode-domain.example.com/api/health
 ```
 
 Expected health output includes `gpu_provider: "daytona"`, `daytona_configured: true`, `infer_kv: true`.
+
+## 5. Run the Worker Test Suite
+
+```bash
+node server/test_mcp_v2.mjs
+node server/test_oauth_and_retrain.mjs
+node server/test_playbook_v2.mjs
+node server/test_auth_linking.mjs
+node server/test_worker_daytona.mjs
+node server/test_seo_aeo.mjs
+```

@@ -25,10 +25,7 @@ if str(GPU_DIR) not in sys.path:
 import cleanroom  # noqa: E402
 import daytona_infer_server  # noqa: E402
 import daytona_train_job  # noqa: E402
-try:
-    import daytona_train_worker  # noqa: E402
-except ImportError:
-    daytona_train_worker = None  # type: ignore[assignment]
+import daytona_train_worker  # noqa: E402
 
 
 # ==============================================================================
@@ -458,9 +455,20 @@ def test_daytona_infer_server_fastapi_endpoints(monkeypatch: pytest.MonkeyPatch)
 
 
 def test_daytona_worker_command_builder() -> None:
-    if daytona_train_worker is None:
-        pytest.skip("daytona_train_worker.py is not bundled in standalone engine/")
-    cmd = daytona_train_worker.build_daytona_launch_command(
+    cmd_default = daytona_train_worker.build_daytona_launch_command(
+        python_exe="python",
+        job_rel_path="prosode-gpu/.daytona_jobs/job_abc.json",
+        run_id="prosode-test-abc",
+        gpu="H200",
+        ttl=45,
+    )
+    assert "daytona_run.py" in cmd_default[1]
+    assert "--gpu" in cmd_default and "H200" in cmd_default
+    assert "--spot" in cmd_default
+    assert "--upload" in cmd_default and "prosode-gpu" in cmd_default
+    assert any("--execute-remote" in part for part in cmd_default)
+
+    cmd_od = daytona_train_worker.build_daytona_launch_command(
         python_exe="python",
         job_rel_path="prosode-gpu/.daytona_jobs/job_abc.json",
         run_id="prosode-test-abc",
@@ -468,10 +476,7 @@ def test_daytona_worker_command_builder() -> None:
         spot=False,
         ttl=45,
     )
-    assert "daytona_run.py" in cmd[1]
-    assert "--gpu" in cmd and "H200" in cmd
-    assert "--upload" in cmd and "prosode-gpu" in cmd
-    assert any("--execute-remote" in part for part in cmd)
+    assert "--no-spot" in cmd_od
 
 
 def test_prompt_echo_stripping_and_guard_penalty() -> None:
@@ -536,7 +541,8 @@ def test_dynamic_token_scaling_unsolicited_heading_and_stilted_guard() -> None:
 
 
 def test_v3_human_faithful_bottleneck_and_logit_zone_ranking() -> None:
-    assert cleanroom.TRANSLATOR_RECIPE_VERSION == "prosode_v2_pure_user"
+    assert cleanroom.TRANSLATOR_RECIPE_VERSION == "prosode_v3_humanbase_v2"
+    assert cleanroom.PROSODE_V2_RECIPE == "prosode_v2_pure_user"
     assert cleanroom.HUMAN_FAITHFUL_V3_RECIPE == "human_faithful_v3"
     ai_draft = (
         "Cloud infrastructure is remarkably convenient early on, yet moving 8 workloads onto 12 owned servers "
@@ -956,6 +962,10 @@ def test_bug04_short_title_token_cap_and_single_paragraph() -> None:
     captured: dict[str, Any] = {}
 
     class _ShortCaptureEngine(daytona_infer_server.DaytonaInferenceEngine):
+        def __init__(self) -> None:
+            super().__init__(base_model="Qwen/Qwen3.5-9B-Base", preferred_backend="vllm")
+            self.enable_nli_guard = False
+
         @property
         def ready(self) -> bool:
             return True
@@ -972,7 +982,7 @@ def test_bug04_short_title_token_cap_and_single_paragraph() -> None:
                 [
                     "In this article, I'll be delving into why fine-tuned base models outperform prompted chat systems.\n\n"
                     "In this article, I'll be delving into why fine-tuned base models outperform prompted chat systems.",
-                    "Why Fine-Tuned Base Models Beat Prompted Chat Systems on Voice Fidelity",
+                    "Why fine-tuned base models beat prompted chat systems on voice fidelity",
                 ],
                 48,
                 32,
@@ -987,7 +997,7 @@ def test_bug04_short_title_token_cap_and_single_paragraph() -> None:
     assert "\n\n" in (captured["stop_seqs"] or [])
     assert "\n\n" not in res["text"]
     assert "delving" not in res["text"].lower()
-    assert res["text"] == "Why Fine-Tuned Base Models Beat Prompted Chat Systems on Voice Fidelity"
+    assert res["text"] == "Why fine-tuned base models beat prompted chat systems on voice fidelity"
 
 
 def test_bug05_and_bug08_warming_503_and_long_essay_k_cap(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1168,7 +1178,9 @@ def test_daytona_infer_and_revise_wire_nli_scores_gracefully() -> None:
                 None,
             )
 
-        async def _score_candidates_nli(self, *, source_text, candidates, glossary=None):
+        async def _score_candidates_nli(
+            self, *, source_text, candidates, glossary=None, prefer_strong_nli: bool = False
+        ):
             self.nli_calls += 1
             return [
                 {"contradiction_max": 0.94, "entailment_mean": 0.03, "unsupported_frac": 1.0},
@@ -1446,7 +1458,7 @@ def test_wave3_short_form_clipping_max_chars_and_auto_retry_batch() -> None:
     eng = _RetryRescueEngine()
     res = asyncio.run(eng.infer(voice_id="voc_x", source_text=hook_src, fmt="auto"))
     assert calls["n"] == 2
-    assert calls["temps"][1] <= 0.55
+    assert calls["temps"][1] < calls["temps"][0] and 0.85 <= calls["temps"][1] <= 0.92
     assert res["guards"].get("quality_retry_used") is True
     assert res["faithfulness"]["anchor_recall"] == 1.0
     assert "Prosode" in res["text"] and "LoRA" in res["text"] and "4" in res["text"]
@@ -1905,7 +1917,7 @@ def test_phase1_person_and_no_anecdotes_guards() -> None:
     src = "The Type I audit validates US data residency and enforces 60-second token rotation."
     cand_clean = "US data residency gets checked under the Type I audit, with tokens rotating every 60 seconds."
     cand_fp_sing = "I checked the Type I audit myself and my tests verify US data residency with 60-second token rotation."
-    cand_fp_plural = "We run the Type I audit to verify US data residency and rotate tokens every 60 seconds in our stack."
+    cand_fp_plural = "We run the Type I audit in our stack to verify US data residency with 60-second token rotation."
 
     # person="none" penalizes both singular and plural first-person, while NOT false-positiving on "Type I" or "US"
     sel_none = cleanroom.select_best_translation_candidate(
@@ -2061,11 +2073,10 @@ def test_phase1_nli_k1_24sents_strict_pruning_avoid_candidates_and_warnings(monk
                         "Prosode serves GET /v1/infer at 4 ms latency. That game changer works magic for everyone.",
                         "Prosode serves GET /v1/infer at 4 ms latency. This extra invented filler sentence should be pruned cleanly.",
                         "Prosode serves GET /v1/infer at 4 ms latency in production.",
-                        "GET /v1/infer runs at 4 ms latency on Prosode.",
                     ],
                     40,
                     50,
-                    [16.0, 15.0, 14.0, 13.5],
+                    [16.0, 15.0, 14.0],
                     None,
                 )
             return (
@@ -2079,7 +2090,9 @@ def test_phase1_nli_k1_24sents_strict_pruning_avoid_candidates_and_warnings(monk
                 None,
             )
 
-        async def _score_candidates_nli(self, *, source_text, candidates, glossary=None):
+        async def _score_candidates_nli(
+            self, *, source_text, candidates, glossary=None, prefer_strong_nli: bool = False
+        ):
             out = []
             for c in candidates:
                 if "invented filler" in c:
@@ -2671,15 +2684,14 @@ def test_anti_verbatim_echo_rephrase_short_and_retry() -> None:
     )
     assert dis.DaytonaInferenceEngine._needs_quality_retry(sel_echo_only, long_doc=False) is True
 
-    # 3. Aggressive choppy note stripping removes English glue words while keeping anchors intact
+    # 3. Aggressive choppy note stripping strips boilerplate adverbs & discourse cues while preserving grammar/anchors
     prose_22w = (
-        "The biggest mistake teams make is that they ship an agent to production before they have "
+        "Ultimately, the biggest mistake teams make is that they ship an agent to production before they have "
         "actually graded 20 real failure traces by hand."
     )
     choppy_aggr = cleanroom.strip_prose_to_choppy_notes(prose_22w, aggressive=True)
     assert "20" in choppy_aggr
-    assert " the " not in f" {choppy_aggr.lower()} "
-    assert " that " not in f" {choppy_aggr.lower()} "
+    assert "ultimately" not in choppy_aggr.lower()
     assert " actually " not in f" {choppy_aggr.lower()} "
 
 
@@ -2839,6 +2851,414 @@ def test_retry_tuning_temp_spread_and_person_none_framing() -> None:
     assert len(cands) == 4
     assert sorted(seen_temps) == [0.4, 0.48, 0.56, 0.64]
     assert pt == 4 and ct == 32
+
+
+def test_v051_decode_defaults_autocap_and_url_masking() -> None:
+    # 1. Human-band decoding defaults (V3 tuned human band)
+    assert cleanroom.DEFAULT_DECODE_CONFIG["temperature"] == pytest.approx(0.88)
+    assert cleanroom.DEFAULT_DECODE_CONFIG["min_p"] == pytest.approx(0.045)
+    assert cleanroom.DEFAULT_DECODE_CONFIG["repetition_penalty"] == pytest.approx(1.03)
+    assert cleanroom.DEFAULT_DECODE_CONFIG["frequency_penalty"] == pytest.approx(0.04)
+
+    # 2. Auto-capitalization of accidental lowercase ASCII sentence starts while preserving domains & camelCase
+    raw = (
+        "Shipped v0.5.1 today. this fixes lowercase sentence starts! "
+        "prosode.dev stays lowercase. snapshotAsOf stays camelCase. iOS stays intact. "
+        "e.g. examples stay lowercase. really glad we caught it."
+    )
+    cleaned = cleanroom.clean_generated_text(raw)
+    assert "today. This fixes lowercase sentence starts!" in cleaned
+    assert "prosode.dev stays lowercase." in cleaned
+    assert "snapshotAsOf stays camelCase." in cleaned
+    assert "iOS stays intact." in cleaned
+    assert "e.g. examples stay lowercase." in cleaned
+    assert "lowercase. Really glad we caught it." in cleaned
+
+    # 3. URL trailing-period masking preserves sentence boundary so next sentence opener isn't a bogus proper noun
+    src_url = "Read the report at https://prosode.dev/pass-pangram. Please share feedback."
+    anchors = cleanroom.extract_anchors(src_url, include_sentence_start_proper=True)
+    assert "prosode.dev/pass-pangram" in anchors["urls"]
+    assert "Please" not in anchors["entities"]
+
+
+def test_v051_emdash_post_selection_detox_preserves_ranking_penalty() -> None:
+    src = "We shipped v0.5.1 today and cut cold start time by 38% across all 12 regions."
+    cand_with_dash = "We shipped v0.5.1 today — cutting cold start time by 38% across all 12 regions."
+    cand_clean = "We shipped v0.5.1 today, cutting cold start time by 38% across all 12 regions."
+
+    # During ranking, the em-dash candidate must still receive higher cost than the clean candidate
+    sel_both = cleanroom.select_best_translation_candidate([cand_with_dash, cand_clean], source_text=src)
+    assert sel_both["chosen_index"] == 1
+    assert sel_both["all_scores"][0]["cost"] > sel_both["all_scores"][1]["cost"]
+
+    # When even the winning candidate leaks an em-dash or en-dash (and source has none), final text is detoxed cleanly
+    sel_only_dash = cleanroom.select_best_translation_candidate([cand_with_dash], source_text=src)
+    assert "\u2014" not in sel_only_dash["text"]
+    assert "\u2013" not in sel_only_dash["text"]
+    assert "38%" in sel_only_dash["text"] and "12" in sel_only_dash["text"]
+
+    # If the source explicitly contained an em-dash, do not strip it unexpectedly
+    src_with_dash = "We shipped v0.5.1 today — cutting cold start time by 38% across all 12 regions."
+    sel_keep_dash = cleanroom.select_best_translation_candidate([cand_with_dash], source_text=src_with_dash)
+    assert "\u2014" in sel_keep_dash["text"]
+
+
+def test_v051_verbatim_echo_threshold_and_strict_enforcement() -> None:
+    src = (
+        "Most engineering teams spend months tweaking system prompts for frontier chat models, "
+        "only to watch every release announcement converge on the exact same polite corporate cadence "
+        "that readers immediately recognize as synthetic prose."
+    )
+    near_copy = (
+        "Most engineering teams spend months tweaking system prompts for frontier chat models, "
+        "only to watch every release announcement converge on the exact same polite corporate cadence "
+        "that readers quickly spot as synthetic writing."
+    )
+    fresh_rephrase = (
+        "Teams burn months tuning system prompts on frontier chat models, yet their launch notes still "
+        "collapse into stiff corporate phrasing anyone can clock as machine-written."
+    )
+    fa_copy = cleanroom.audit_faithfulness_1to1(src, near_copy)
+    assert 0.58 <= fa_copy["copy_4gram"] < 0.88, f"Unexpected copy_4gram={fa_copy['copy_4gram']}"
+
+    sel_strict = cleanroom.select_best_translation_candidate(
+        [near_copy, fresh_rephrase],
+        source_text=src,
+        strict=True,
+    )
+    assert "verbatim_echo" in sel_strict["all_scores"][0]["violations"]
+    assert "verbatim_echo" not in sel_strict["all_scores"][1]["violations"]
+    assert sel_strict["chosen_index"] == 1
+
+
+def test_v051_length_explosion_respects_target_words() -> None:
+    notes = (
+        "- I migrated 14 background workers from Celery to Go\n"
+        "- P95 queue lag dropped from 840ms to 32ms\n"
+        "- Monthly compute spend fell from $1,900 to $410\n"
+        "- Zero dropped webhooks across 30 days of production traffic"
+    )
+    cand_95w = (
+        "Last month I moved 14 background workers off Celery and rewrote the queue runner in Go. "
+        "The difference showed up immediately in production telemetry. "
+        "P95 queue lag dropped from 840ms down to 32ms, even during morning traffic spikes when billing jobs pile up. "
+        "Compute costs followed the same curve, falling from $1,900 a month to $410 without cutting any redundancy or retry headroom. "
+        "Across 30 full days of live production traffic we have had zero dropped webhooks, and deploys now finish in seconds instead of stalling worker pools."
+    )
+    fa_no_tw = cleanroom.audit_faithfulness_1to1(notes, cand_95w)
+    assert "length_explosion" in fa_no_tw["issues"]
+
+    fa_with_tw = cleanroom.audit_faithfulness_1to1(notes, cand_95w, target_words=100)
+    assert "length_explosion" not in fa_with_tw["issues"]
+    assert fa_with_tw["zero_hallucination"] is True
+
+
+# ==============================================================================
+# LLAMA.CPP PR #7, ISSUE #8 FAIL-FAST, SELF-HOST HUMANBASE & V3 CLI/MCP TESTS
+# ==============================================================================
+
+
+def test_llamacpp_refresh_loras_updates_shifted_ids_and_props_n_ctx(monkeypatch: pytest.MonkeyPatch) -> None:
+    import asyncio
+    import httpx
+    from fastapi.testclient import TestClient
+
+    state: dict[str, Any] = {
+        "adapters": [
+            {"id": 0, "path": "/adapters/alpha_voice/adapter.gguf"},
+            {"id": 1, "path": "/adapters/beta_voice/adapter.gguf"},
+        ],
+        "n_ctx": 4096,
+        "posted_payloads": [],
+    }
+
+    class _FakeResp:
+        def __init__(self, payload: Any, status_code: int = 200) -> None:
+            self._payload = payload
+            self.status_code = status_code
+
+        def json(self) -> Any:
+            return self._payload
+
+        def raise_for_status(self) -> None:
+            if self.status_code >= 400:
+                raise httpx.HTTPStatusError("err", request=None, response=None)  # type: ignore[arg-type]
+
+    def _fake_get(url: str, timeout: float = 5.0) -> _FakeResp:
+        if url.endswith("/health"):
+            return _FakeResp({"status": "ok"}, 200)
+        if url.endswith("/lora-adapters"):
+            return _FakeResp(state["adapters"], 200)
+        if url.endswith("/props"):
+            return _FakeResp({"default_generation_settings": {"n_ctx": state["n_ctx"]}}, 200)
+        raise AssertionError(f"Unexpected GET {url}")
+
+    class _FakeAsyncClient:
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            pass
+
+        async def __aenter__(self) -> "_FakeAsyncClient":
+            return self
+
+        async def __aexit__(self, *args: Any) -> None:
+            return None
+
+        async def post(self, url: str, json: dict[str, Any]) -> _FakeResp:
+            assert url.endswith("/completion")
+            state["posted_payloads"].append(json)
+            return _FakeResp(
+                {
+                    "content": "Fresh draft from shifted voice.",
+                    "tokens_evaluated": 24,
+                    "tokens_predicted": 12,
+                    "completion_probabilities": [{"logprob": -0.5}] * 12,
+                },
+                200,
+            )
+
+    monkeypatch.setattr(httpx, "get", _fake_get)
+    monkeypatch.setattr(httpx, "AsyncClient", _FakeAsyncClient)
+    monkeypatch.setenv("PROSODE_INTERNAL_SECRET", "test-secret")
+
+    eng = daytona_infer_server.DaytonaInferenceEngine(preferred_backend="llamacpp")
+    eng.llamacpp_url = "http://127.0.0.1:18080"
+    eng.backend = "llamacpp"
+
+    # Boot 1: alpha_voice=0, beta_voice=1, n_ctx=4096
+    eng._refresh_llamacpp_loras_sync()
+    assert eng._llamacpp_lora_ids == {"alpha_voice": 0, "beta_voice": 1}
+    assert eng.max_model_len == 4096
+
+    # /health reports lowered svc.max_model_len (not static 32768)
+    client = TestClient(daytona_infer_server.create_app(engine=eng))
+    h_resp = client.get("/health", headers={"Authorization": "Bearer test-secret"})
+    assert h_resp.status_code == 200
+    assert h_resp.json()["max_model_len"] == 4096
+
+    # Simulate llama-server restart with a new voice prepended so alpha_voice shifts from id 0 -> id 2 and n_ctx=2048
+    state["adapters"] = [
+        {"id": 0, "path": "/adapters/aardvark_voice/adapter.gguf"},
+        {"id": 1, "path": "/adapters/beta_voice/adapter.gguf"},
+        {"id": 2, "path": "/adapters/alpha_voice/adapter.gguf"},
+    ]
+    state["n_ctx"] = 2048
+
+    cands, pt, ct, ppls = asyncio.run(
+        eng._generate_llamacpp(
+            prompt="Notes:\n- ship it\n\nPost:\n",
+            adapter_dir=Path("/adapters/alpha_voice"),
+            max_tokens=1500,
+            temperature=0.88,
+            min_p=0.045,
+            repetition_penalty=1.03,
+            num_candidates=2,
+            stop_seqs=None,
+        )
+    )
+    assert len(cands) == 2 and pt == 24 and ct == 24 and ppls is not None
+    # Verify refresh ran BEFORE dispatch so shifted ID 2 (NOT stale ID 0!) received scale=1.0
+    assert eng._llamacpp_lora_ids["alpha_voice"] == 2
+    assert eng.max_model_len == 2048
+    assert len(state["posted_payloads"]) == 2
+    sent_lora = state["posted_payloads"][0]["lora"]
+    assert sent_lora == [
+        {"id": 0, "scale": 0.0},
+        {"id": 1, "scale": 0.0},
+        {"id": 2, "scale": 1.0},
+    ]
+    # n_predict capped by _budget_new_tokens -> min(1500, 2048 // 2) == 1024
+    assert state["posted_payloads"][0]["n_predict"] == 1024
+
+
+def test_llamacpp_budget_new_tokens_caps_to_half_max_model_len() -> None:
+    eng = daytona_infer_server.DaytonaInferenceEngine(preferred_backend="llamacpp")
+    eng.backend = "llamacpp"
+    eng.max_model_len = 2048
+    assert eng._budget_new_tokens(1500) == 1024
+    assert eng._budget_new_tokens(512) == 512
+
+    eng.max_model_len = 5461
+    assert eng._budget_new_tokens(4096) == 2730
+    assert eng._budget_new_tokens(1000) == 1000
+
+    # Non-llamacpp backends keep max_tokens untouched
+    eng.backend = "vllm"
+    eng.max_model_len = 2048
+    assert eng._budget_new_tokens(1500) == 1500
+
+
+def test_prosode_cli_train_gguf_fails_fast_without_llamacpp_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import subprocess
+    import prosode_cli
+
+    samples_file = tmp_path / "samples.jsonl"
+    samples_file.write_text('{"text": "A real writing sample with enough words to pass checks."}\n', encoding="utf-8")
+
+    def _boom(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("subprocess.run must NOT be called when --gguf validation fails")
+
+    monkeypatch.setattr(subprocess, "run", _boom)
+    monkeypatch.delenv("PROSODE_LLAMACPP_DIR", raising=False)
+
+    parser = prosode_cli.build_parser()
+
+    # Case 1: --gguf without --llamacpp-dir
+    args_missing = parser.parse_args(
+        ["train", "--voice", "test_v", "--samples", str(samples_file), "--gguf"]
+    )
+    rc1 = prosode_cli.cmd_train(args_missing)
+    assert rc1 == 1
+    assert "--llamacpp-dir" in capsys.readouterr().err
+
+    # Case 2: --gguf with a directory missing convert_lora_to_gguf.py
+    args_bad_dir = parser.parse_args(
+        [
+            "train",
+            "--voice",
+            "test_v",
+            "--samples",
+            str(samples_file),
+            "--gguf",
+            "--llamacpp-dir",
+            str(tmp_path),
+        ]
+    )
+    rc2 = prosode_cli.cmd_train(args_bad_dir)
+    assert rc2 == 1
+    assert "convert_lora_to_gguf.py" in capsys.readouterr().err
+
+
+def test_daytona_train_job_humanbase_skips_cleanly_when_unset(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Self-host safety defaults must be empty opt-in strings (never Jordan's private R2 objects)
+    assert daytona_train_job.DEFAULT_HUMANBASE_R2_KEY == ""
+    assert daytona_train_job.DEFAULT_HEAVY_STAGE0_R2_KEY == ""
+    assert daytona_infer_server.DEFAULT_HUMANBASE_R2_KEY == ""
+
+    monkeypatch.delenv("PROSODE_HUMANBASE_R2_KEY", raising=False)
+    monkeypatch.delenv("PROSODE_ALLOW_NO_HUMANBASE", raising=False)
+    # Even when a self-hoster sets their own R2 credentials, unset PROSODE_HUMANBASE_R2_KEY skips cleanly!
+    monkeypatch.setenv("R2_ACCOUNT_ID", "selfhost_acct")
+    monkeypatch.setenv("R2_ACCESS_KEY_ID", "selfhost_ak")
+    monkeypatch.setenv("R2_SECRET_ACCESS_KEY", "selfhost_sk")
+    monkeypatch.setattr(
+        daytona_train_job,
+        "make_r2_client",
+        lambda: (_ for _ in ()).throw(AssertionError("make_r2_client must not be called when PROSODE_HUMANBASE_R2_KEY is unset")),
+    )
+
+    sentinel_model = object()
+    merged_model, applied_key = daytona_train_job.maybe_merge_humanbase_lora(
+        sentinel_model, cleanroom.DEFAULT_BASE_MODEL
+    )
+    assert merged_model is sentinel_model
+    assert applied_key is None
+
+
+def test_v3_cli_and_local_mcp_framing_options(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import importlib.util
+    import prosode_cli
+
+    # 1. CLI V3 framing options & backwards-compatible --person mapping
+    captured_cli: dict[str, Any] = {}
+    monkeypatch.setattr(
+        prosode_cli,
+        "_post_local_api",
+        lambda url, path, payload, secret: captured_cli.update({"path": path, "payload": payload}) or {"text": "ok"},
+    )
+    adapter_dir = tmp_path / "my_voice"
+    adapter_dir.mkdir()
+    (adapter_dir / "adapter_config.json").write_text("{}", encoding="utf-8")
+
+    parser = prosode_cli.build_parser()
+    args = parser.parse_args(
+        [
+            "draft",
+            "--adapter",
+            str(adapter_dir),
+            "--notes",
+            "- I shipped v0.6.0",
+            "--person",
+            "I",
+            "--audience",
+            "public",
+            "--tense",
+            "past",
+            "--goal",
+            "announce release plainly",
+            "--register",
+            "technical",
+            "--no-anecdotes",
+            "--strict",
+            "--sentence-audit",
+        ]
+    )
+    assert prosode_cli.cmd_draft(args) == 0
+    assert captured_cli["path"] == "/infer"
+    p = captured_cli["payload"]
+    assert p["person"] == "I"
+    assert p["audience"] == "public"
+    assert p["tense"] == "past"
+    assert p["goal"] == "announce release plainly"
+    assert p["register"] == "technical"
+    assert p["no_anecdotes"] is True
+    assert p["strict"] is True
+    assert p["sentence_audit"] is True
+
+    # Legacy --person third maps cleanly to "none"
+    args_legacy = parser.parse_args(["draft", "--adapter", str(adapter_dir), "--notes", "- system uses 9B", "--person", "third"])
+    assert prosode_cli.cmd_draft(args_legacy) == 0
+    assert captured_cli["payload"]["person"] == "none"
+
+    # 2. local_mcp_server.py v0.6.0 schema, array notes, framing locks, and mode normalization
+    mcp_path = GPU_DIR.parent / "mcp" / "local_mcp_server.py"
+    spec = importlib.util.spec_from_file_location("local_mcp_server_test", mcp_path)
+    assert spec and spec.loader
+    mcp_mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mcp_mod)
+    assert mcp_mod.SERVER_VERSION == "0.6.0"
+
+    draft_tool = next(t for t in mcp_mod.TOOLS if t["name"] == "draft_in_voice")
+    draft_props = draft_tool["inputSchema"]["properties"]
+    assert draft_props["person"]["enum"] == ["auto", "I", "we", "none"]
+    for key in ("audience", "tense", "goal", "register", "no_anecdotes", "strict", "sentence_audit", "protected_spans", "banned_strings", "avoid", "mode"):
+        assert key in draft_props, f"Missing V3 field in draft_in_voice schema: {key}"
+    assert "oneOf" in draft_props["notes"]
+
+    captured_mcp: dict[str, Any] = {}
+    monkeypatch.setattr(
+        mcp_mod,
+        "_post_engine",
+        lambda path, payload: captured_mcp.update({"path": path, "payload": payload}) or {"text": "rendered"},
+    )
+    mcp_mod._call_tool(
+        "draft_in_voice",
+        {
+            "voice": str(adapter_dir),
+            "notes": ["I cut queue lag by 42%", "P95 dropped to 31ms"],
+            "mode": "rephrase",
+            "person": "I",
+            "audience": "public",
+            "tense": "past",
+            "goal": "share latency win",
+            "register": "plain",
+            "no_anecdotes": True,
+            "strict": True,
+            "sentence_audit": True,
+            "protected_spans": ["42%"],
+            "banned_strings": ["delve"],
+            "avoid": ["game-changer"],
+        },
+    )
+    assert captured_mcp["path"] == "/infer"
+    mp = captured_mcp["payload"]
+    assert mp["facts"] == "- I cut queue lag by 42%\n- P95 dropped to 31ms"
+    assert mp["mode"] == "translate"
+    assert mp["person"] == "I" and mp["audience"] == "public" and mp["tense"] == "past"
+    assert mp["register"] == "plain" and mp["strict"] is True and mp["sentence_audit"] is True
+    assert mp["protected_spans"] == ["42%"] and mp["banned_strings"] == ["delve"] and mp["avoid"] == ["game-changer"]
+
 
 
 

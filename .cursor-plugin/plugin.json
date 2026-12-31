@@ -1,8 +1,8 @@
 {
   "name": "prosode",
   "displayName": "Prosode",
-  "version": "0.4.0",
-  "description": "Create private writing-voice models trained on 20-200 real writing samples, and draft or revise text in your own voice.",
+  "version": "0.6.0",
+  "description": "Create private writing-style models (Standard 9B + Pro 35B Thinking) trained on 20-200 real samples, and render or revise text in your own style.",
   "author": {
     "name": "Jordan Gibbs (Thalient Labs Inc.)",
     "email": "hello@prosode.dev"
@@ -11,7 +11,7 @@
   "keywords": [
     "mcp",
     "writing-style",
-    "voice",
+    "prose-renderer",
     "lora",
     "communication",
     "skills"

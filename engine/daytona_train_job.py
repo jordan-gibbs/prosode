@@ -63,13 +63,20 @@ if str(THIS_DIR) not in sys.path:
 
 from cleanroom import (  # noqa: E402
     DEFAULT_BASE_MODEL,
+    HEAVY_V1_RECIPE,
     HUMAN_FAITHFUL_V3_RECIPE,
     PROSODE_V2_RECIPE,
+    PROSODE_V2_1_RECIPE,
+    PROSODE_V2_2_RECIPE,
+    PROSODE_V3_RECIPE,
     SYS_CHOPPY_LOSSLESS_NOTES,
+    SYS_NATIVE_ANTISLOP_V2,
     TRANSLATOR_RECIPE_VERSION,
     VOICE_PRE2022,
+    build_heavy_native_prompt,
     build_prompt,
     clean_corpus,
+    detect_heavy_prompt_lang,
     effective_word_count,
     ensure_anchors_in_notes,
     is_cjk_heavy,
@@ -83,6 +90,14 @@ from cleanroom import (  # noqa: E402
 NOTE_EXTRACTOR_MODEL = os.environ.get("PROSODE_NOTE_MODEL", "Qwen/Qwen3-4B")
 DEFAULT_R2_BUCKET = "prosode-adapters"
 DEFAULT_PRE2022_R2_KEY = "cache/pre2022_foundation_v3.jsonl"
+DEFAULT_HUMANBASE_R2_KEY = ""
+DEFAULT_HEAVY_STAGE0_R2_KEY = ""
+DEFAULT_HEAVY_BASE_MODEL = "Qwen/Qwen3.5-35B-A3B"
+HEAVY_STAGE1_TARGETS = [
+    "q_proj", "k_proj", "v_proj", "o_proj",
+    "gate_proj", "up_proj", "down_proj",
+]
+HEAVY_STAGE1_EXCLUDE = r".*(visual|vision|mtp|audio|multi_modal_projector|merger).*"
 DEFAULT_LOCAL_CACHE = Path(os.environ.get("PROSODE_CACHE_DIR", "/tmp/prosode_cache"))
 DEFAULT_DAYTONA_API_URL = "https://app.daytona.io/api"
 DEFAULT_MAX_SEQ_LEN = 1152
@@ -208,6 +223,70 @@ def match_multimodal_adapter_keys(adapter_dir: Path, model_id: str) -> None:
     old, new = "base_model.model.model.layers.", "base_model.model.model.language_model.layers."
     tensors = {(new + k[len(old):] if k.startswith(old) else k): v for k, v in load_file(str(path)).items()}
     save_file(tensors, str(path), metadata={"format": "pt"})
+
+
+def _download_r2_object_maybe_split(s3: Any, bucket: str, key: str) -> bytes:
+    """Download an R2 object, transparently falling back to `.part0`, `.part1`, ... if split (>300 MiB)."""
+    clean_key = key.lstrip("/")
+    try:
+        return s3.get_object(Bucket=bucket, Key=clean_key)["Body"].read()
+    except Exception:
+        parts: list[bytes] = []
+        idx = 0
+        while idx < 32:
+            try:
+                chunk = s3.get_object(Bucket=bucket, Key=f"{clean_key}.part{idx}")["Body"].read()
+                parts.append(chunk)
+                idx += 1
+            except Exception:
+                if idx == 0:
+                    raise
+                break
+        return b"".join(parts)
+
+
+def maybe_merge_humanbase_lora(model: Any, base_model_id: str) -> tuple[Any, str | None]:
+    """Download Stage-0 non-news HumanBase LoRA from R2 (if configured & present) and merge into base weights.
+
+    Keeps Stage-1 voice training 100% pure-user (zero wire-news mixing) while swapping Qwen3.5's
+    2026 synthetic-web prior underneath for clean pre-2022 human prose distribution.
+    """
+    hb_key = os.environ.get("PROSODE_HUMANBASE_R2_KEY", DEFAULT_HUMANBASE_R2_KEY).strip()
+    if not hb_key or base_model_id != DEFAULT_BASE_MODEL or not has_r2_credentials():
+        return model, None
+    cache_dir = DEFAULT_LOCAL_CACHE / "humanbase_lora"
+    marker = cache_dir / ".prosode_hb_key"
+    try:
+        cached_ok = (
+            (cache_dir / "adapter_model.safetensors").is_file()
+            and marker.is_file()
+            and marker.read_text(encoding="utf-8").strip() == hb_key
+        )
+        if not cached_ok:
+            s3, bucket = make_r2_client()
+            t0 = time.time()
+            raw = _download_r2_object_maybe_split(s3, bucket, hb_key)
+            if cache_dir.exists():
+                shutil.rmtree(cache_dir, ignore_errors=True)
+            cache_dir.mkdir(parents=True, exist_ok=True)
+            with tarfile.open(fileobj=io.BytesIO(raw), mode="r:gz") as tf:
+                tf.extractall(cache_dir)
+            marker.write_text(hb_key, encoding="utf-8")
+            print(f"[HumanBase] Downloaded & extracted R2:{hb_key} ({len(raw)/1e6:.1f} MB) in {time.time() - t0:.1f}s", flush=True)
+        from peft import PeftModel
+        t_m = time.time()
+        peft_hb = PeftModel.from_pretrained(model, str(cache_dir))
+        merged = peft_hb.merge_and_unload()
+        del peft_hb
+        print(f"[HumanBase] Merged Stage-0 {hb_key} onto {base_model_id} in {time.time() - t_m:.1f}s", flush=True)
+        return merged, hb_key
+    except Exception as exc:
+        if os.environ.get("PROSODE_ALLOW_NO_HUMANBASE", "").strip() == "1":
+            print(f"[HumanBase] Warning: skipping Stage-0 merge ({hb_key}) because PROSODE_ALLOW_NO_HUMANBASE=1: {exc}", flush=True)
+            return model, None
+        raise RuntimeError(
+            f"Fatal: failed to download/merge required Stage-0 HumanBase LoRA ({hb_key}): {exc}"
+        ) from exc
 
 
 def _free_gpu() -> None:
@@ -602,7 +681,7 @@ PLAYBOOK_CHANNEL_TEMPLATES: dict[str, dict[str, Any]] = {
             "target_words_max": 65,
             "person": "I",
             "return_candidates": 2,
-            "temperature": 0.85,
+            "temperature": 0.95,
         },
     },
     "email_reply": {
@@ -632,7 +711,7 @@ PLAYBOOK_CHANNEL_TEMPLATES: dict[str, dict[str, Any]] = {
             "target_words_max": 110,
             "person": "I",
             "return_candidates": 2,
-            "temperature": 0.82,
+            "temperature": 0.95,
         },
     },
     "cold_email": {
@@ -662,7 +741,7 @@ PLAYBOOK_CHANNEL_TEMPLATES: dict[str, dict[str, Any]] = {
             "target_words_max": 85,
             "person": "I",
             "return_candidates": 2,
-            "temperature": 0.84,
+            "temperature": 0.95,
         },
     },
     "article": {
@@ -693,7 +772,7 @@ PLAYBOOK_CHANNEL_TEMPLATES: dict[str, dict[str, Any]] = {
             "target_words_max": 450,
             "person": "auto",
             "return_candidates": 2,
-            "temperature": 0.82,
+            "temperature": 0.95,
         },
     },
     "announcement": {
@@ -723,7 +802,7 @@ PLAYBOOK_CHANNEL_TEMPLATES: dict[str, dict[str, Any]] = {
             "target_words_max": 220,
             "person": "we",
             "return_candidates": 2,
-            "temperature": 0.82,
+            "temperature": 0.95,
         },
     },
     "general": {
@@ -752,7 +831,7 @@ PLAYBOOK_CHANNEL_TEMPLATES: dict[str, dict[str, Any]] = {
             "target_words_max": 180,
             "person": "auto",
             "return_candidates": 2,
-            "temperature": 0.84,
+            "temperature": 0.95,
         },
     },
 }
@@ -770,10 +849,11 @@ SYS_DISTILL_PLAYBOOK = (
     '  "signature_moves": ["<observed recurring rhetorical/structural habit in the samples>"],\n'
     '  "taboos": ["<specific phrasing, tone, or structural patterns this author avoids>"],\n'
     '  "exemplars": [{"sample_index": 1, "label": "<short label>", "beat_breakdown": "<Beat1 -> Beat2>"}],\n'
-    '  "recommended_params": {"mode": "notes", "format": "<x_post|email|prose|announcement|auto>", "target_words_min": 30, "target_words_max": 140, "person": "I"|"we"|"none"|"auto", "return_candidates": 2, "temperature": 0.84}\n'
+    '  "recommended_params": {"mode": "notes", "format": "<x_post|email|prose|announcement|auto>", "person": "I"|"we"|"none"|"auto", "return_candidates": 2}\n'
     "}\n"
     "RULES:\n"
     "- Base every beat, move, rule, and taboo strictly on concrete recurring patterns visible across multiple provided samples, interview context, and user voice_edits.\n"
+    "- If samples come from emails/messages but the voice may also be reused for public posts (`context_type='general'`), separate reusable voice cadence from email-only structural beats (greetings, closing apologies/thank-yous, sign-offs, direct recipient address) and explicitly tag any email-only beat with `(email/direct audience only)`.\n"
     "- NEVER invent generic beats like 'Call to Action', 'CTA', or 'Conclusion' unless clearly recurring across at least 3 samples.\n"
     "- Order anatomy beats strictly in narrative sequence from opening -> middle/body -> closing (any closing/verdict/CTA beat MUST be last, never mid-list).\n"
     "- NEVER output generic textbook clichés ('Avoid passive voice', 'Use active voice', 'Be clear and concise', 'Keep sentences engaging') in rules, signature_moves, or taboos.\n"
@@ -900,19 +980,24 @@ def infer_playbook_channel(
         return raw_exp
 
     ctx = str(context_type or "").strip().lower()
-    hay = " ".join(p for p in (voice_id, voice_desc, ctx) if p).lower()
+    raw_hay = " ".join(p for p in (voice_id, voice_desc, ctx) if p).lower()
+    # Include underscore/hyphen-split tokens so slugs like 'jordan_reddit' or 'founder_x_replies' match \b boundaries cleanly.
+    hay = f"{raw_hay} {re.sub(r'[_-]+', ' ', raw_hay)}"
 
     if ctx == "email_reply" or re.search(r"\b(email_?reply|inbound|support_?repl|inbox_?repl|reply_?email)\b", hay):
         return "email_reply"
     if ctx == "cold_email" or re.search(r"\b(cold_?email|outbound|outreach|sales_?email|prospect)\b", hay):
         return "cold_email"
-    if ctx == "x_post" or re.search(r"\b(x_post|twitter|tweet|indie_x|social|thread|linkedin_post)\b", hay):
+    # Match explicit non-email platforms BEFORE generic 'reply'/'replies' (e.g. 'Reddit replies')!
+    if re.search(r"\b(reddit|subreddit|r/[a-z0-9_]+|hacker\s*news|forum|discussion|community|comment)\b", hay):
+        return "general"
+    if ctx == "x_post" or re.search(r"\b(x_post|x\s+(?:posts?|replies|threads?)|twitter|tweet|indie_x|social|thread|linkedin_post|linkedin(?!\s*(?:dm|message|inbox|outreach)))\b", hay):
         return "x_post"
     if ctx == "announcement" or re.search(r"\b(announcement|changelog|release|launch|ship_?note)\b", hay):
         return "announcement"
     if ctx == "article" or re.search(r"\b(article|essay|blog|substack|newsletter|docs?|reference|guide|memo)\b", hay):
         return "article"
-    if re.search(r"\b(email|reply|replies)\b", hay):
+    if re.search(r"\b(email|gmail|outlook|inbox|mail|reply|replies)\b", hay):
         return "email_reply"
     return "general"
 
@@ -1135,11 +1220,8 @@ def build_fallback_playbook(
     rec_params = {
         "mode": tpl["recommended_params"]["mode"],
         "format": tpl["recommended_params"]["format"],
-        "target_words_min": st["target_words_min"],
-        "target_words_max": st["target_words_max"],
         "person": person,
         "return_candidates": st["return_candidates"],
-        "temperature": tpl["recommended_params"]["temperature"],
     }
 
     return {
@@ -1151,6 +1233,10 @@ def build_fallback_playbook(
         "signature_moves": _pb_dedupe_strings(tpl["signature_moves"], max_items=MAX_SIGNATURE_MOVES, max_chars=200),
         "taboos": _pb_dedupe_strings(tpl["taboos"], max_items=MAX_TABOOS, max_chars=200),
         "exemplars": _pick_real_exemplars(clean_samples, MAX_EXEMPLARS),
+        "word_range": {
+            "min": st["target_words_min"],
+            "max": st["target_words_max"],
+        },
         "recommended_params": rec_params,
         "interview_context": norm_interview,
         "custom_rules": [],
@@ -1515,22 +1601,11 @@ def sanitize_distilled_playbook(
     else:
         person = tpl["recommended_params"]["person"]
 
-    try:
-        temp_val = float(raw_rp.get("temperature", tpl["recommended_params"]["temperature"]))
-        if not math.isfinite(temp_val):
-            temp_val = float(tpl["recommended_params"]["temperature"])
-    except Exception:
-        temp_val = float(tpl["recommended_params"]["temperature"])
-    temp_val = round(max(0.05, min(1.5, temp_val)), 2)
-
     recommended_params = {
         "mode": mode,
         "format": fmt_val,
-        "target_words_min": st["target_words_min"],
-        "target_words_max": st["target_words_max"],
         "person": person,
         "return_candidates": 4 if st["is_non_english"] else 2,
-        "temperature": temp_val,
     }
 
     pb = {
@@ -1542,6 +1617,10 @@ def sanitize_distilled_playbook(
         "signature_moves": signature_moves,
         "taboos": taboos,
         "exemplars": exemplars,
+        "word_range": {
+            "min": st["target_words_min"],
+            "max": st["target_words_max"],
+        },
         "recommended_params": recommended_params,
         "interview_context": normalize_interview_context(interview_context),
         "custom_rules": [],
@@ -1575,10 +1654,26 @@ def render_playbook_markdown(
     for rule in playbook.get("bullet_prep_rules") or []:
         lines.append(f"- {rule}")
     lines.append(
-        "- **Pre-RLHF rendering guardrails:** Write `notes` as choppy 5-12 word telegraphic fragments (never pre-written full sentences, which cause verbatim echoing); include an explicit subject (`I`, `you`, `they`, or exact name) on every bullet so POV never flips; define unfamiliar product/brand names or jargon in `glossary`; and inspect `faithfulness.issues` / `dropped_bullets` before delivering (use an alt candidate from `return_candidates` or `revise_in_voice` if anything dropped)."
+        "- **Zero-Fluff Naked Notes & Directness Guardrails:** Write `notes` as naked, choppy 5-12 word telegraphic factual fragments in the exact desired argument order (keep critical constraints/safeguards directly adjacent to the action they qualify). Lock POV, readership, tense, and intent cleanly via `person` (`I`/`we`/`none`/`auto`), `audience` (`public`/`direct`/`team`/short string), `tense` (`past`/`present`/`future`/`auto`), `goal`, and `register` instead of stuffing meta-instructions into `notes`. Start straight on the first concrete fact and end cleanly on the final concrete point: NEVER put meta-writing about the writing itself (announcing/framing what the post is about to say, `Note:`, `The answer is:`, `Here's the thing:`, `Bottom line:`, `Warning:`, `Rule of thumb:`, `Takeaway:`), filler/throat-clearing intros (`One of the most painful lessons...`, `If you've ever...`), empty wrap-up/summary outros that add zero new facts, unprompted colons or semicolons, full polished AI sentences, AI buzz-nouns, or idioms into `notes`. Include an explicit subject (`I`, `you`, `they`, or exact name) on every bullet so POV never flips; define unfamiliar product/brand names or jargon in `glossary`; inspect `faithfulness.issues`, `warnings`, and `dropped_bullets` before delivering. Surgical 1-4 word micro-patches (`revise_in_voice(mode='atomic')` or tiny direct grammar fixes for POV `we/our -> I/my`, audience `your -> the/my`, verb tense `I've bought -> I bought`, or exact facts/punctuation) AND deleting leftover AI slop, hype filler, or zero-substance phrases (`delete_sentences` or `replace: ''`, unless this playbook/real samples show it is a direct quirk of the writer's style) are encouraged and safe ($0 GPU cost, no AI cadence leak); never write new full clauses or sentences with the calling LLM (use `mode='reroll_span'`)."
     )
 
     lines.extend(["", "## Post Anatomy"])
+    email_beat_hay = " ".join(
+        [channel, purpose]
+        + [f"{b.get('beat', '')} {b.get('goal', '')}" for b in (playbook.get("anatomy") or []) if isinstance(b, dict)]
+        + [str(x) for x in (playbook.get("signature_moves") or [])]
+        + [str(x) for x in (playbook.get("bullet_prep_rules") or [])]
+    ).lower()
+    has_email_beats = channel in ("email_reply", "cold_email") or bool(
+        re.search(
+            r"\b(greeting|sign[- ]?off|closing apology|apology|thank you|directly address|recipient|email thread|inbox)\b",
+            email_beat_hay,
+        )
+    )
+    if has_email_beats:
+        lines.append(
+            "- **Audience scoping:** Email-only structural beats (greetings, direct recipient address, closing apologies/thank-yous, sign-offs) apply ONLY when `format='email'` or `audience='direct'`. Skip them on public posts/articles (`audience='public'`)."
+        )
     for idx, beat in enumerate(playbook.get("anatomy") or []):
         if not isinstance(beat, dict):
             continue
@@ -1616,8 +1711,9 @@ def render_playbook_markdown(
         lines.append("- Exemplars will be distilled automatically from your corpus on the next training run.")
 
     rp = playbook.get("recommended_params") or {}
-    min_w = rp.get("target_words_min")
-    max_w = rp.get("target_words_max")
+    wr = playbook.get("word_range") if isinstance(playbook.get("word_range"), dict) else {}
+    min_w = wr.get("min", rp.get("target_words_min"))
+    max_w = wr.get("max", rp.get("target_words_max"))
     if min_w is not None and max_w is not None:
         words_range = f"{min_w}-{max_w} words"
     elif max_w is not None:
@@ -1629,7 +1725,7 @@ def render_playbook_markdown(
         "",
         "## Recommended draft_in_voice Params",
         f'- `mode`: `"{rp.get("mode", "notes")}"` | `format`: `"{rp.get("format", "auto")}"` | `person`: `"{rp.get("person", "auto")}"`',
-        f'- `target_words`: {words_range} | `return_candidates`: `{rp.get("return_candidates", 2)}` | `temperature`: `{rp.get("temperature", 0.84)}`',
+        f'- Typical length: {words_range} | `return_candidates`: `{rp.get("return_candidates", 2)}`',
     ])
 
     lines.extend(["", "## Custom Rules"])
@@ -1767,7 +1863,8 @@ def extract_notes_and_distill_playbook_gpu(
     raw_samples: list[str | dict[str, Any]] | None = None,
     generation: int = 1,
     batch_size: int = 96,
-) -> tuple[list[str], dict[str, Any], str, str]:
+    keep_model_loaded: bool = False,
+) -> Any:
     """Load `Qwen/Qwen3-4B` ONCE for Stage 1: choppy lossless notes + Cloud Voice Playbook distillation."""
     import torch
     from transformers import AutoModelForCausalLM, AutoTokenizer
@@ -1781,7 +1878,8 @@ def extract_notes_and_distill_playbook_gpu(
             context_type=context_type,
             interview_context=interview_context,
         )
-        return [], fb, render_playbook_markdown(fb, voice_id=voice_id, generation=generation), "fallback_stats"
+        res = ([], fb, render_playbook_markdown(fb, voice_id=voice_id, generation=generation), "fallback_stats")
+        return (*res, None, None) if keep_model_loaded else res
 
     apply_runtime_shims()
     device = "cuda" if torch.cuda.is_available() else "cpu"
@@ -1789,7 +1887,12 @@ def extract_notes_and_distill_playbook_gpu(
     tok.padding_side = "left"
     if tok.pad_token is None:
         tok.pad_token = tok.eos_token
-    load_kwargs: dict[str, Any] = {"dtype": torch.bfloat16, "device_map": "auto", "trust_remote_code": True}
+    load_kwargs: dict[str, Any] = {
+        "dtype": torch.bfloat16,
+        "device_map": {"": 0} if device == "cuda" else "auto",
+        "attn_implementation": "sdpa",
+        "trust_remote_code": True,
+    }
     if LOW_VRAM:
         load_kwargs.update(device_map={"": 0}, quantization_config=_low_vram_4bit_config(quantize_lm_head=False))
         batch_size = min(batch_size, 16)
@@ -1824,6 +1927,8 @@ def extract_notes_and_distill_playbook_gpu(
         generation=generation,
     )
 
+    if keep_model_loaded:
+        return notes, playbook, playbook_md, playbook_source, mdl, tok
     del mdl, tok
     _free_gpu()
     return notes, playbook, playbook_md, playbook_source
@@ -1836,18 +1941,19 @@ def compute_v2_training_schedule(
     explicit_epochs: int | None = None,
     bsz: int = 4,
     base_grad_accum: int | None = None,
-    target_steps: int = 52,
-    min_target_steps: int = 42,
-    max_target_steps: int = 64,
+    target_steps: int = 72,
+    min_target_steps: int = 36,
+    max_target_steps: int = 120,
 ) -> dict[str, Any]:
-    """Compute Prosode V2 anti-overfit pure-user epoch/step schedule.
+    """Compute Prosode V2.2 balanced pure-user (`prosode_v2_2_pure_balanced`) LoRA schedule.
 
-    - NEVER duplicates base user samples (`pool_repeat = 1` always; only `voice_edit` gets 2x + 30% shuffled view).
-    - Strictly caps epochs: 3 epochs when `n_clean < 110`, 2 epochs when `n_clean >= 110`.
-    - Batching: `bsz=4, grad_accum=1` (`eff_bsz=4`) when `n_clean < 60`; `bsz=4, grad_accum=2` (`eff_bsz=8`) when `n_clean >= 60`.
-    - Regularized LoRA capacity & LR so small/medium corpora land in healthy `0.35-0.70` train_loss without verbatim memorization:
-      `r=16, alpha=32, lr=4.5e-5` when `n_clean < 55`; `r=16, alpha=32, lr=6.5e-5` when `55 <= n_clean < 60`;
-      `r=32, alpha=64, lr=7.5e-5` when `60 <= n_clean < 110`; `r=32, alpha=64, lr=9.0e-5` when `n_clean >= 110`.
+    Empirically tuned on H200 + live Pangram 4.1 with 0% pre-2022 mixing:
+    - NEVER duplicates raw base samples (`pool_repeat = 1`; 2x multi-view uses shuffled bullets + target_words jitter).
+    - Balanced rank (`r=32, alpha=64`) + `lr=1.4e-4..1.6e-4` + `dropout=0.05` + `NEFTune=4.0` + `early_stop_loss_floor=0.22`
+      lands `||ΔW||_F` right in the ~9-12 human-distribution sweet spot (healthy loss ~0.22-0.38) — escaping
+      base Qwen3.5 priors cleanly WITHOUT overcooking to loss < 0.05 (which caused verbatim bullet echoing & garbling).
+    - Batching: `bsz=4, grad_accum=1` (`eff_bsz=4`), 3 epochs when `n_clean < 60`;
+      `bsz=4, grad_accum=2` (`eff_bsz=8`), 2 epochs when `n_clean >= 60`.
     """
     pool_n = max(1, int(base_pool_size))
     eff_n = max(1, int(n_clean if n_clean is not None else pool_n))
@@ -1862,18 +1968,11 @@ def compute_v2_training_schedule(
     if explicit_epochs is not None:
         epochs = max(1, int(explicit_epochs))
     else:
-        epochs = 3 if eff_n < 110 else 2
+        epochs = 3 if eff_n < 60 else 2
     total_steps = steps_per_epoch * epochs
-    if eff_n < 55:
-        recommended_lr = 4.5e-5
-    elif eff_n < 60:
-        recommended_lr = 6.5e-5
-    elif eff_n < 110:
-        recommended_lr = 7.5e-5
-    else:
-        recommended_lr = 9.0e-5
-    recommended_lora_r = 16 if eff_n < 60 else 32
-    recommended_lora_alpha = recommended_lora_r * 2
+    recommended_lr = 1.4e-4 if eff_n < 60 else 1.5e-4
+    recommended_lora_r = 32
+    recommended_lora_alpha = 64
 
     return {
         "bsz": bsz,
@@ -1894,6 +1993,21 @@ def _count_note_bullets(notes_text: str) -> int:
     return sum(1 for ln in (notes_text or "").splitlines() if ln.lstrip().startswith("- "))
 
 
+def _build_alt_view_notes(notes_text: str, rng: random.Random) -> str:
+    """Create a second distinct prompt view of note bullets without altering any fact or anchor."""
+    n_bullets = _count_note_bullets(notes_text)
+    if n_bullets >= 3:
+        return shuffle_note_bullets(notes_text, rng)
+    if n_bullets == 2:
+        lines = [ln for ln in (notes_text or "").splitlines() if ln.strip()]
+        b_idx = [i for i, ln in enumerate(lines) if ln.lstrip().startswith("- ")]
+        if len(b_idx) == 2:
+            out = list(lines)
+            out[b_idx[0]], out[b_idx[1]] = out[b_idx[1]], out[b_idx[0]]
+            return "\n".join(out)
+    return notes_text
+
+
 def build_v2_sft_pool(
     clean_samples: list[dict[str, Any]],
     user_notes: list[str],
@@ -1903,9 +2017,9 @@ def build_v2_sft_pool(
     seed: int = 2026,
     pre2022: list[dict[str, Any]] | None = None,
     explicit_epochs: int | None = None,
-    shuffle_ratio: float = 0.30,
+    shuffle_ratio: float = 1.0,
 ) -> dict[str, Any]:
-    """Build Prosode V2 pure-user SFT pool: ordered notes + 2x voice_edit + 30% shuffled bullet view."""
+    """Build Prosode V2.1 pure-user SFT pool: ordered notes + 2x voice_edit + 2x multi-view (shuffled + +-8% target_words jitter)."""
     rng = random.Random(int(seed) + 1337)
     base_examples: list[dict[str, str]] = []
 
@@ -1939,23 +2053,30 @@ def build_v2_sft_pool(
             weight = 1
         for _ in range(weight):
             base_examples.append(ex)
-        if _count_note_bullets(notes) >= 3:
+        if _count_note_bullets(notes) >= 2:
             eligible_shuffle_indices.append(idx)
 
-    # Add 30% shuffled bullet-order view across eligible multi-bullet (>=3 bullets) user samples
+    # Add 2x multi-view across eligible (>=2 bullets) user samples with shuffled bullet order + +-8% target_words jitter
     shuffled_pairs = 0
     if eligible_shuffle_indices and shuffle_ratio > 0.0:
         n_shuf = max(1, int(round(len(eligible_shuffle_indices) * shuffle_ratio)))
         n_shuf = min(len(eligible_shuffle_indices), n_shuf)
-        chosen_indices = sorted(rng.sample(eligible_shuffle_indices, n_shuf))
+        chosen_indices = (
+            list(eligible_shuffle_indices)
+            if n_shuf >= len(eligible_shuffle_indices)
+            else sorted(rng.sample(eligible_shuffle_indices, n_shuf))
+        )
         for idx in chosen_indices:
             s = clean_samples[idx]
             notes = user_notes[idx]
-            shuf_notes = shuffle_note_bullets(notes, rng)
-            if shuf_notes != notes:
+            shuf_notes = _build_alt_view_notes(notes, rng)
+            orig_w = max(8, int(s.get("words") or effective_word_count(str(s.get("text") or ""))))
+            jitter_factor = rng.choice((0.92, 0.95, 1.05, 1.08))
+            jitter_w = max(8, int(round(orig_w * jitter_factor)))
+            if shuf_notes != notes or jitter_w != orig_w:
                 s_fmt = s.get("format") or default_fmt
                 base_examples.append(
-                    {"prompt": build_prompt(shuf_notes, voice_desc, s["words"], fmt=s_fmt), "target": s["text"]}
+                    {"prompt": build_prompt(shuf_notes, voice_desc, jitter_w, fmt=s_fmt), "target": s["text"]}
                 )
                 shuffled_pairs += 1
 
@@ -2100,13 +2221,642 @@ def request_self_delete(sandbox_id: str | None) -> bool:
 # 6. MAIN PURE-BASE LORA TRAINING JOB
 # ==============================================================================
 
+def _heavy_synthesize_mixed_views_and_traces(
+    clean_samples: list[dict[str, Any]],
+    sparse_notes: list[str],
+    *,
+    voice_desc: str,
+    seed: int = 2026,
+    mdl: Any = None,
+    tok: Any = None,
+) -> tuple[list[str], list[str], list[str]]:
+    """Synthesize proven Heavy `s1_mixed` inputs (50% dense_outline, 20% ai_draft_rewrite, 30% sparse_notes)
+    plus cleanly closed Humanizer-V2 `<think>` plans in batched GPU passes using Qwen3-4B (reuses loaded model)."""
+    import torch
+    from transformers import AutoModelForCausalLM, AutoTokenizer
+
+    t_syn = time.time()
+    apply_runtime_shims()
+    n = len(clean_samples)
+    input_kinds = [
+        "dense_outline" if (j % 10) < 5 else ("ai_draft_rewrite" if (j % 10) < 7 else "sparse_notes")
+        for j in range(n)
+    ]
+    mixed_inputs = list(sparse_notes)
+    langs = [detect_heavy_prompt_lang(s["text"]) for s in clean_samples]
+
+    if tok is None or mdl is None:
+        tok = AutoTokenizer.from_pretrained(NOTE_EXTRACTOR_MODEL, trust_remote_code=True)
+        if tok.pad_token is None:
+            tok.pad_token = tok.eos_token
+        tok.padding_side = "left"
+        mdl = AutoModelForCausalLM.from_pretrained(
+            NOTE_EXTRACTOR_MODEL,
+            dtype=torch.bfloat16,
+            device_map={"": 0} if torch.cuda.is_available() else "auto",
+            attn_implementation="sdpa",
+            trust_remote_code=True,
+        ).eval()
+
+    def _run_batched(prompts: list[str], max_new: int, temp: float = 0.4, bs: int = 48) -> list[str]:
+        outs = [""] * len(prompts)
+        order = sorted(range(len(prompts)), key=lambda i: len(prompts[i]))
+        dev = next(mdl.parameters()).device
+        for st in range(0, len(order), bs):
+            idxs = order[st : st + bs]
+            chunk = [prompts[i] for i in idxs]
+            enc = tok(chunk, return_tensors="pt", padding=True, truncation=True, max_length=2048).to(dev)
+            in_len = enc["input_ids"].shape[1]
+            with torch.inference_mode():
+                gen = mdl.generate(
+                    **enc,
+                    max_new_tokens=max_new,
+                    do_sample=(temp > 0.0),
+                    temperature=(temp if temp > 0.0 else None),
+                    top_p=(0.95 if temp > 0.0 else None),
+                    pad_token_id=tok.pad_token_id,
+                    eos_token_id=tok.eos_token_id,
+                )
+            for j, orig_i in enumerate(idxs):
+                outs[orig_i] = tok.decode(gen[j, in_len:], skip_special_tokens=True).strip()
+            del enc, gen
+        return outs
+
+    # Pass 1: Synthesize dense_outline + ai_draft_rewrite inputs
+    synth_idxs: list[int] = []
+    synth_prompts: list[str] = []
+    for idx, (s, kind, lg) in enumerate(zip(clean_samples, input_kinds, langs)):
+        if kind == "sparse_notes":
+            continue
+        if kind == "dense_outline":
+            sys_p = "You are a careful editorial researcher. Extract structured, factual outlines accurately in the same language as the passage."
+            usr_p = f"Read the passage below and extract every concrete fact, number, entity, claim, quote, and nuance into a thorough, well-organized bulleted outline. Output ONLY the bullets.\n\nPassage:\n{s['text']}"
+        else:
+            sys_p = "You are a skilled professional editor and writer. Write in the same language as the passage."
+            usr_p = f"Rewrite the passage below into a clear, polished, well-structured, professional article of similar length, preserving every single fact, number, and argument cleanly. Output ONLY the rewritten article.\n\nPassage:\n{s['text']}"
+        synth_idxs.append(idx)
+        synth_prompts.append(
+            tok.apply_chat_template(
+                [{"role": "system", "content": sys_p}, {"role": "user", "content": usr_p}],
+                tokenize=False,
+                add_generation_prompt=True,
+                enable_thinking=False,
+            )
+        )
+    if synth_prompts:
+        synth_outs = _run_batched(synth_prompts, max_new=460, temp=0.35, bs=96)
+        for idx, txt in zip(synth_idxs, synth_outs):
+            cleaned_t = re.sub(r"<think>.*?</think>", "", txt, flags=re.DOTALL).strip()
+            if len(cleaned_t.split()) >= 15:
+                mixed_inputs[idx] = cleaned_t
+
+    # Pass 2: Synthesize concise structured <think> plans aligned with SYS_NATIVE_ANTISLOP_V2
+    # CRITICAL: NEVER feed the current sample's target prose into the planner (causes train/inference answer leakage!).
+    think_prompts: list[str] = []
+    for s, inp_txt, kind, lg in zip(clean_samples, mixed_inputs, input_kinds, langs):
+        tw = max(40, int(s.get("words") or effective_word_count(s["text"])))
+        sys_t = (
+            "Create a concise 100-220 word structural writing plan (bullets only, no draft prose, no word counting) "
+            "explaining: (1) all concrete facts/numbers/quotes to keep intact, (2) non-linear paragraph sequence and uneven rhythm, "
+            "(3) voice cadence notes, and (4) anti-slop guardrails (no negative parallelisms, plain is/are, no em-dashes, no summary wrap-up). "
+            "Output ONLY the concise plan bullets."
+        )
+        usr_t = f"Voice: {voice_desc}\nTarget length: approximately {tw} words\nInput ({kind}):\n{inp_txt[:2200]}"
+        think_prompts.append(
+            tok.apply_chat_template(
+                [{"role": "system", "content": sys_t}, {"role": "user", "content": usr_t}],
+                tokenize=False,
+                add_generation_prompt=True,
+                enable_thinking=False,
+            )
+        )
+    raw_plans = _run_batched(think_prompts, max_new=260, temp=0.5, bs=96)
+    think_plans: list[str] = []
+    for plan, inp_txt in zip(raw_plans, mixed_inputs):
+        cleaned_p = re.sub(r"</?think>", "", plan, flags=re.IGNORECASE).strip()
+        if len(cleaned_p.split()) < 20:
+            cleaned_p = (
+                "- Audit facts: preserve every concrete entity, number, claim, and quote from the input.\n"
+                "- Structure: open directly on the main tension, vary paragraph lengths, avoid boilerplate summary wrap-up.\n"
+                "- Style: plain is/are, zero negative parallelisms, zero em-dashes, authentic target voice."
+            )
+        think_plans.append(cleaned_p)
+
+    print(f"[Heavy-Synth] Synthesized {len(synth_prompts)} mixed views + {len(think_plans)} <think> plans in {time.time()-t_syn:.1f}s", flush=True)
+    del mdl, tok
+    _free_gpu()
+    return mixed_inputs, input_kinds, think_plans
+
+
+def _select_heavy_stage1_subset(
+    clean_samples: list[dict[str, Any]],
+    notes: list[str] | None = None,
+    *,
+    max_samples: int = 200,
+) -> tuple[list[dict[str, Any]], list[str] | None]:
+    """Stratified-cap Heavy Stage-1 corpora at `max_samples` (default 200) so huge 400+ sample voices
+    stay inside the optimal ~50-step budget and finish well within Daytona TTL without over-fitting.
+    Strictly preserves 100% of `voice_edit` samples first, then length-stratifies the remaining corpus.
+    """
+    cap = max(20, int(max_samples))
+    n = len(clean_samples)
+    if n <= cap:
+        return clean_samples, notes
+
+    def _is_edit(item: dict[str, Any]) -> bool:
+        return bool(item.get("is_voice_edit")) or str(item.get("source") or "").startswith("voice_edit") or str(item.get("id") or "").startswith("edt_")
+
+    edit_idxs = [i for i, s in enumerate(clean_samples) if _is_edit(s)]
+    other_idxs = [i for i, s in enumerate(clean_samples) if not _is_edit(s)]
+    # Sort non-edit indices by effective word count for balanced short/medium/long stratification
+    other_idxs.sort(key=lambda i: int(clean_samples[i].get("words") or effective_word_count(str(clean_samples[i].get("text") or ""))))
+
+    keep_edits = edit_idxs[:cap]
+    rem = cap - len(keep_edits)
+    if rem <= 0:
+        chosen = sorted(keep_edits)
+    elif rem >= len(other_idxs):
+        chosen = sorted(keep_edits + other_idxs)
+    else:
+        picks: list[int] = []
+        used: set[int] = set()
+        m = len(other_idxs)
+        for k in range(rem):
+            pos = int(round(k * (m - 1) / max(1, rem - 1)))
+            while pos in used and pos + 1 < m:
+                pos += 1
+            if pos not in used:
+                used.add(pos)
+                picks.append(other_idxs[pos])
+        chosen = sorted(keep_edits + picks)
+
+    sub_samples = [clean_samples[i] for i in chosen]
+    sub_notes = [notes[i] for i in chosen] if notes is not None else None
+    print(
+        f"[Heavy-Subset] Stratified {n} clean samples -> {len(sub_samples)} for Heavy 35B Stage-1 "
+        f"(preserved {len(keep_edits)} voice_edits + {len(sub_samples) - len(keep_edits)} length-stratified samples)",
+        flush=True,
+    )
+    return sub_samples, sub_notes
+
+
+def _heavy_chunked_weighted_ce(logits: Any, labels: Any, weights: Any, chunk_size: int = 256) -> Any:
+    import torch
+    import torch.nn.functional as F
+
+    sl = logits[:, :-1, :].contiguous()
+    lb = labels[:, 1:].contiguous()
+    wt = weights[:, 1:].contiguous()
+    B, T, V = sl.shape
+    fl, flb, fwt = sl.view(B * T, V), lb.view(B * T), wt.view(B * T)
+    tot = sl.new_zeros((), dtype=torch.float32)
+    tw = sl.new_zeros((), dtype=torch.float32)
+    for st in range(0, B * T, chunk_size):
+        ed = min(st + chunk_size, B * T)
+        c_lb = flb[st:ed]
+        if not bool((c_lb != -100).any()):
+            continue
+        ce = F.cross_entropy(fl[st:ed].float(), c_lb, ignore_index=-100, reduction="none")
+        vm = (c_lb != -100).to(torch.float32)
+        ew = fwt[st:ed].float() * vm
+        tot = tot + (ce * ew).sum()
+        tw = tw + ew.sum()
+    return tot / tw.clamp_min(1.0)
+
+
+def run_heavy_training_job(
+    job: dict[str, Any],
+    *,
+    precomputed: dict[str, Any] | None = None,
+    skip_webhooks: bool = False,
+) -> dict[str, Any]:
+    """Execute Prosode Heavy V1 Stage-1 Adaptive-Rank LoRA training (`r=16` <60 samples, `r=64` >=60, `think_loss_weight=0.12`)."""
+    import torch
+    from peft import LoraConfig, PeftModel, get_peft_model
+    from transformers import AutoConfig, AutoModelForCausalLM, AutoModelForImageTextToText, AutoTokenizer, get_cosine_schedule_with_warmup
+
+    t_all = time.time()
+    os.environ.pop("HF_HUB_DISABLE_XET", None)
+    os.environ["HF_XET_HIGH_PERFORMANCE"] = "1"
+    torch.backends.cuda.matmul.allow_tf32 = True
+    torch.backends.cudnn.allow_tf32 = True
+
+    job_id = str(job.get("job_id") or f"job_{uuid.uuid4().hex[:12]}")
+    voice_id = str(job.get("voice_id") or "custom_voice")
+    voice_desc = str(
+        job.get("voice_description")
+        or f"Authentic personal writing voice for {voice_id} (direct, concrete, zero corporate polish)"
+    )
+    base_model = str(job.get("heavy_base_model") or job.get("base_model") or DEFAULT_HEAVY_BASE_MODEL).strip()
+    if "35b-a3b" not in base_model.lower():
+        base_model = DEFAULT_HEAVY_BASE_MODEL
+    stage0_r2_key = str(
+        job.get("stage0_r2_key") or os.environ.get("PROSODE_HEAVY_STAGE0_R2_KEY") or DEFAULT_HEAVY_STAGE0_R2_KEY
+    ).strip()
+    callback_url = None if skip_webhooks else (job.get("callback_url") or os.environ.get("PROSODE_CALLBACK_URL"))
+    train_engines = str(job.get("train_engines") or os.environ.get("PROSODE_TRAIN_ENGINES") or "heavy_only").strip().lower()
+    is_heavy_only = train_engines == "heavy_only"
+    target_adapter_key = str(
+        job.get("heavy_adapter_key") or job.get("adapter_key") or f"adapters/{voice_id}/{job_id}/heavy_adapter.tar.gz"
+    )
+    fmt = str(job.get("format") or "post")
+    seed = int(job.get("seed", 2026))
+    interview_context = job.get("interview_context")
+    if interview_context is None and os.environ.get("PROSODE_INTERVIEW_CONTEXT", "").strip():
+        interview_context = os.environ["PROSODE_INTERVIEW_CONTEXT"].strip()
+    gen_match = re.search(r"_gen(\d+)", target_adapter_key, re.IGNORECASE)
+    generation = int(gen_match.group(1)) if gen_match else int(job.get("generation") or 1)
+    upload_r2 = bool(job.get("r2_upload", has_r2_credentials()))
+    sandbox_id = str(job.get("sandbox_id") or os.environ.get("DAYTONA_SANDBOX_ID") or "")
+
+    work_dir = Path(job.get("work_dir") or f"/tmp/prosode_heavy_train_{job_id}")
+    adapter_dir = Path(job.get("output_dir") or (work_dir / "adapter"))
+
+    try:
+        if precomputed is not None:
+            clean_report = precomputed["clean_report"]
+            clean_samples = precomputed["clean_samples"]
+            playbook_obj = precomputed["playbook_obj"]
+            playbook_md = precomputed["playbook_md"]
+            playbook_source = precomputed["playbook_source"]
+            mixed_inputs = precomputed["mixed_inputs"]
+            input_kinds = precomputed["input_kinds"]
+            think_plans = precomputed["think_plans"]
+        else:
+            send_webhook_status(
+                callback_url,
+                job_id=job_id,
+                voice_id=voice_id,
+                status="cleaning",
+                sandbox_id=sandbox_id or None,
+                extra={
+                    "progress_pct": 12,
+                    "tier": "heavy",
+                    "heavy_only": is_heavy_only,
+                    "heavy_status": "cleaning",
+                    "base_model": base_model,
+                    "adapter_key": target_adapter_key,
+                    "r2_heavy_adapter_key": target_adapter_key,
+                    "recipe_version": HEAVY_V1_RECIPE,
+                },
+            )
+
+            raw_samples = fetch_user_samples(
+                samples=job.get("samples"),
+                samples_url=job.get("samples_url"),
+                samples_r2_key=job.get("samples_r2_key"),
+                samples_file=job.get("samples_file"),
+            )
+            clean_report = clean_corpus(raw_samples)
+            clean_samples = clean_report["samples"]
+            min_clean_samples = max(1, int(os.environ.get("PROSODE_MIN_CLEAN_SAMPLES", "20")))
+            if len(clean_samples) < min_clean_samples:
+                raise ValueError(
+                    f"Only {len(clean_samples)} clean self-contained samples survived Zero-Orphan Cleanroom "
+                    f"(raw={clean_report['raw_count']}, reasons={clean_report['reasons']}). "
+                    f"Provide at least {min_clean_samples} clean writing samples."
+                )
+            max_heavy_samples = int(job.get("max_heavy_samples") or os.environ.get("PROSODE_HEAVY_MAX_SAMPLES", "200"))
+            clean_samples, _ = _select_heavy_stage1_subset(clean_samples, max_samples=max_heavy_samples)
+
+            sparse_notes, playbook_obj, playbook_md, playbook_source, q4b_mdl, q4b_tok = extract_notes_and_distill_playbook_gpu(
+                clean_samples,
+                voice_id=voice_id,
+                voice_desc=voice_desc,
+                context_type=fmt,
+                interview_context=interview_context,
+                raw_samples=raw_samples,
+                generation=generation,
+                batch_size=96,
+                keep_model_loaded=True,
+            )
+            mixed_inputs, input_kinds, think_plans = _heavy_synthesize_mixed_views_and_traces(
+                clean_samples, sparse_notes, voice_desc=voice_desc, seed=seed, mdl=q4b_mdl, tok=q4b_tok
+            )
+            q4b_mdl = None
+            q4b_tok = None
+        # Reclaim Qwen3-4B (~8 GB) & any stray 9B cache shards before pulling Qwen3.5-35B-A3B BF16 (~72 GB)
+        for cache_root in {
+            Path(os.environ.get("HF_HOME", "/root/.cache/huggingface")) / "hub",
+            Path("/opt/hf_cache/hub"),
+            Path("/root/.cache/huggingface/hub"),
+        }:
+            if cache_root.is_dir():
+                for pat in ("models--Qwen--Qwen3-4B*", "models--Qwen--Qwen3.5-9B*"):
+                    for stale in cache_root.glob(pat):
+                        shutil.rmtree(stale, ignore_errors=True)
+        try:
+            du = shutil.disk_usage("/")
+            print(f"[daytona-heavy-train] Disk free before 35B-A3B load: {du.free/1e9:.1f} GB / {du.total/1e9:.1f} GB", flush=True)
+        except Exception:
+            pass
+
+        # Adaptive rank proven in task-8816: r=16 for <60 samples, r=64 for >=60 samples
+        lora_r = int(job["lora_r"]) if job.get("lora_r") is not None else (16 if len(clean_samples) < 60 else 64)
+        lora_alpha = int(job["lora_alpha"]) if job.get("lora_alpha") is not None else (lora_r * 2)
+        epochs = int(job["epochs"]) if job.get("epochs") is not None else 2
+        lr = float(job["learning_rate"]) if job.get("learning_rate") is not None else 1.4e-4
+        grad_accum = 8
+        think_loss_weight = 0.12
+        neftune_alpha = float(job.get("neftune_alpha", 5.0))
+        max_seq_len = int(job.get("max_seq_len", 2816))
+
+        send_webhook_status(
+            callback_url,
+            job_id=job_id,
+            voice_id=voice_id,
+            status="training",
+            sandbox_id=sandbox_id or None,
+            extra={
+                "progress_pct": 40,
+                "tier": "heavy",
+                "heavy_only": is_heavy_only,
+                "heavy_status": "training",
+                "base_model": base_model,
+                "recipe_version": HEAVY_V1_RECIPE,
+                "clean_samples": len(clean_samples),
+                "raw_samples": clean_report["raw_count"],
+                "lora_r": lora_r,
+                "lora_alpha": lora_alpha,
+                "epochs": epochs,
+                "clean_reasons": clean_report["reasons"],
+            },
+        )
+
+        t_train = time.time()
+        apply_runtime_shims()
+        tok = AutoTokenizer.from_pretrained(base_model, trust_remote_code=True)
+        if tok.pad_token is None:
+            tok.pad_token = tok.eos_token
+        tok.padding_side = "right"
+        im_end_id = tok.convert_tokens_to_ids("<|im_end|>")
+        if not isinstance(im_end_id, int) or im_end_id < 0:
+            im_end_id = int(tok.eos_token_id)
+
+        encoded: list[tuple[list[int], list[int], list[float]]] = []
+        voice_edits_count = 0
+        seen_edit_hashes: dict[str, int] = {}
+        for s, inp_txt, kind, th_txt in zip(clean_samples, mixed_inputs, input_kinds, think_plans):
+            tw = max(40, int(s.get("words") or effective_word_count(s["text"])))
+            p_str = build_heavy_native_prompt(
+                tok,
+                input_text=inp_txt,
+                voice_description=voice_desc,
+                target_words=tw,
+                input_kind=kind,
+                person="auto",
+            )
+            p_ids = tok.encode(p_str, add_special_tokens=False)
+            th_ids = tok.encode(th_txt.strip(), add_special_tokens=False)
+            close_ids = tok.encode("\n</think>\n\n", add_special_tokens=False)
+            prose_ids = tok.encode(s["text"].strip(), add_special_tokens=False) + [im_end_id]
+            ids = p_ids + th_ids + close_ids + prose_ids
+            if len(ids) > max_seq_len:
+                continue
+            labels = [-100] * len(p_ids) + th_ids + close_ids + prose_ids
+            weights = (
+                [0.0] * len(p_ids)
+                + [think_loss_weight] * (len(th_ids) + len(close_ids))
+                + [1.35 if i < 24 else 1.0 for i in range(len(prose_ids))]
+            )
+            is_edit = bool(s.get("is_voice_edit")) or str(s.get("source") or "").startswith("voice_edit")
+            if is_edit:
+                edit_key = hashlib.sha256(re.sub(r"\s+", " ", s["text"].strip().lower()).encode("utf-8")).hexdigest()[:16]
+                prev_cnt = seen_edit_hashes.get(edit_key, 0)
+                if prev_cnt >= 2:
+                    continue
+                reps = min(2 - prev_cnt, 2)
+                seen_edit_hashes[edit_key] = prev_cnt + reps
+                voice_edits_count += 1
+            else:
+                reps = 1
+            for _ in range(reps):
+                encoded.append((ids, labels, weights))
+
+        if len(encoded) < 4:
+            raise ValueError(f"Too few Heavy SFT examples survived length filter (kept={len(encoded)}).")
+
+        # Load Qwen3.5-35B-A3B in BF16 and merge Stage-0 Heavy LoRA from R2 before Stage-1 user LoRA!
+        cfg_m = AutoConfig.from_pretrained(base_model, trust_remote_code=True)
+        archs = getattr(cfg_m, "architectures", None) or []
+        cls = AutoModelForImageTextToText if any("ConditionalGeneration" in a or "ImageTextToText" in a for a in archs) else AutoModelForCausalLM
+        model = cls.from_pretrained(
+            base_model,
+            config=cfg_m,
+            dtype=torch.bfloat16,
+            device_map={"": 0},
+            trust_remote_code=True,
+            attn_implementation="sdpa",
+        )
+        applied_stage0_key: str | None = None
+        if stage0_r2_key and has_r2_credentials():
+            s0_cache = DEFAULT_LOCAL_CACHE / "heavy_stage0_lora"
+            s0_marker = s0_cache / ".prosode_s0_key"
+            if not ((s0_cache / "adapter_model.safetensors").is_file() and s0_marker.is_file() and s0_marker.read_text(encoding="utf-8").strip() == stage0_r2_key):
+                s3, bucket = make_r2_client()
+                t_dl = time.time()
+                raw_s0 = _download_r2_object_maybe_split(s3, bucket, stage0_r2_key)
+                if s0_cache.exists():
+                    shutil.rmtree(s0_cache, ignore_errors=True)
+                s0_cache.mkdir(parents=True, exist_ok=True)
+                with tarfile.open(fileobj=io.BytesIO(raw_s0), mode="r:gz") as tf:
+                    tf.extractall(s0_cache)
+                # Flatten nested folder if tar archived `prosode_heavy_stage0_v1_lora/...`
+                acfg_found = next(s0_cache.rglob("adapter_config.json"), None)
+                if acfg_found is not None and acfg_found.parent != s0_cache:
+                    for item in acfg_found.parent.iterdir():
+                        shutil.move(str(item), str(s0_cache / item.name))
+                s0_marker.write_text(stage0_r2_key, encoding="utf-8")
+                print(f"[Heavy-Stage0] Downloaded R2:{stage0_r2_key} ({len(raw_s0)/1e6:.1f} MB) in {time.time()-t_dl:.1f}s", flush=True)
+            t_m = time.time()
+            model = PeftModel.from_pretrained(model, str(s0_cache)).merge_and_unload()
+            applied_stage0_key = stage0_r2_key
+            print(f"[Heavy-Stage0] Merged {stage0_r2_key} into {base_model} in {time.time()-t_m:.1f}s", flush=True)
+
+        model.config.use_cache = False
+        tc = getattr(model.config, "text_config", None)
+        if tc is not None:
+            tc.use_cache = False
+        model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
+        if hasattr(model, "enable_input_require_grads"):
+            model.enable_input_require_grads()
+
+        lcfg = LoraConfig(
+            r=lora_r,
+            lora_alpha=lora_alpha,
+            lora_dropout=0.05,
+            bias="none",
+            task_type="CAUSAL_LM",
+            target_modules=HEAVY_STAGE1_TARGETS,
+            exclude_modules=HEAVY_STAGE1_EXCLUDE,
+        )
+        model = get_peft_model(model, lcfg)
+        trainable = [p for p in model.parameters() if p.requires_grad]
+        total_steps = max(math.ceil(len(encoded) / grad_accum) * epochs, 1)
+        opt = torch.optim.AdamW(trainable, lr=lr, weight_decay=0.02)
+        sched = get_cosine_schedule_with_warmup(opt, max(1, int(0.06 * total_steps)), total_steps)
+
+        neft_hook = None
+        if neftune_alpha > 0.0:
+            emb = model.get_input_embeddings()
+            if emb is not None:
+                def _neft(_m: Any, _i: Any, out: Any) -> Any:
+                    if model.training and torch.is_tensor(out) and out.ndim == 3:
+                        mag = neftune_alpha / math.sqrt(max(float(out.size(1) * out.size(2)), 1.0))
+                        return out + torch.empty_like(out).uniform_(-mag, mag)
+                    return out
+                neft_hook = emb.register_forward_hook(_neft)
+
+        rng = random.Random(seed)
+        torch.manual_seed(seed)
+        final_loss = 0.0
+        steps_done = 0
+        try:
+            model.train()
+            for ep in range(epochs):
+                ordered = list(encoded)
+                rng.shuffle(ordered)
+                rl, nb = 0.0, 0
+                opt.zero_grad(set_to_none=True)
+                for bi, (ids, lb, wt) in enumerate(ordered):
+                    inp = torch.tensor([ids], dtype=torch.long, device="cuda")
+                    att = torch.ones_like(inp)
+                    lbl = torch.tensor([lb], dtype=torch.long, device="cuda")
+                    wts = torch.tensor([wt], dtype=torch.float32, device="cuda")
+                    out = model(input_ids=inp, attention_mask=att)
+                    loss = _heavy_chunked_weighted_ce(out.logits, lbl, wts)
+                    rl += float(loss.detach().cpu())
+                    nb += 1
+                    (loss / grad_accum).backward()
+                    del out, loss, inp, att, lbl, wts
+                    if (bi + 1) % grad_accum == 0 or (bi + 1) == len(ordered):
+                        torch.nn.utils.clip_grad_norm_(trainable, 1.0)
+                        opt.step()
+                        sched.step()
+                        opt.zero_grad(set_to_none=True)
+                        steps_done += 1
+                        if steps_done % 10 == 0 or steps_done == total_steps:
+                            print(f"[heavy-train {voice_id} ep={ep+1}/{epochs} step={steps_done}/{total_steps}] loss={rl/max(nb,1):.4f} ({time.time()-t_train:.1f}s)", flush=True)
+                final_loss = round(rl / max(nb, 1), 4)
+        finally:
+            if neft_hook is not None:
+                neft_hook.remove()
+
+        adapter_dir.mkdir(parents=True, exist_ok=True)
+        model.save_pretrained(str(adapter_dir), safe_serialization=True)
+        train_secs = round(time.time() - t_train, 1)
+        del model, opt, sched, tok
+        _free_gpu()
+
+        meta = {
+            "recipe_version": HEAVY_V1_RECIPE,
+            "tier": "heavy",
+            "job_id": job_id,
+            "voice_id": voice_id,
+            "voice_description": voice_desc,
+            "base_model": base_model,
+            "stage0_r2_key": applied_stage0_key,
+            "lora_r": lora_r,
+            "lora_alpha": lora_alpha,
+            "think_loss_weight": think_loss_weight,
+            "neftune_alpha": neftune_alpha,
+            "learning_rate": lr,
+            "epochs": epochs,
+            "total_steps": steps_done,
+            "max_seq_len": max_seq_len,
+            "clean_samples": len(clean_samples),
+            "voice_edits_count": voice_edits_count,
+            "final_loss": final_loss,
+            "train_seconds": train_secs,
+            "playbook_source": playbook_source,
+            "playbook": playbook_obj,
+            "playbook_markdown": playbook_md,
+            "provider": "daytona",
+            "sandbox_id": sandbox_id or None,
+            "created_at": int(time.time()),
+        }
+        (adapter_dir / "prosode_meta.json").write_text(json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8")
+        upload_info = package_adapter_to_r2(adapter_dir, target_adapter_key, meta) if upload_r2 else None
+        total_secs = round(time.time() - t_all, 1)
+        result = {
+            "ok": True,
+            "status": "ready",
+            "tier": "heavy",
+            "heavy_only": is_heavy_only,
+            "heavy_status": "ready",
+            "heavy_recipe_version": HEAVY_V1_RECIPE,
+            "progress_pct": 100,
+            "provider": "daytona",
+            "recipe_version": HEAVY_V1_RECIPE,
+            "sandbox_id": sandbox_id or None,
+            "job_id": job_id,
+            "voice_id": voice_id,
+            "base_model": base_model,
+            "r2_adapter_key": upload_info["adapter_key"] if upload_info else target_adapter_key,
+            "r2_heavy_adapter_key": upload_info["adapter_key"] if upload_info else target_adapter_key,
+            "adapter_key": upload_info["adapter_key"] if upload_info else target_adapter_key,
+            "adapter_bytes": upload_info["bytes"] if upload_info else 0,
+            "clean_samples": len(clean_samples),
+            "raw_samples": clean_report["raw_count"],
+            "voice_edits_count": voice_edits_count,
+            "epochs": epochs,
+            "total_steps": steps_done,
+            "lora_r": lora_r,
+            "lora_alpha": lora_alpha,
+            "final_loss": final_loss,
+            "train_seconds": train_secs,
+            "total_seconds": total_secs,
+            "playbook_source": playbook_source,
+            "playbook": playbook_obj,
+            "playbook_json": playbook_obj,
+            "playbook_markdown": playbook_md,
+            "local_adapter_dir": str(adapter_dir),
+        }
+        send_webhook_status(callback_url, job_id=job_id, voice_id=voice_id, status="ready", sandbox_id=sandbox_id or None, extra=result)
+        print(f"[daytona-heavy-train] READY voice={voice_id} r={lora_r} steps={steps_done} ({total_secs}s)", flush=True)
+        return result
+    except Exception as exc:
+        err_msg = f"{type(exc).__name__}: {exc}"
+        print(f"[daytona-heavy-train] FAILED voice={voice_id} job={job_id}: {err_msg}", flush=True)
+        send_webhook_status(
+            callback_url,
+            job_id=job_id,
+            voice_id=voice_id,
+            status="failed",
+            sandbox_id=sandbox_id or None,
+            extra={
+                "error": err_msg,
+                "error_message": err_msg,
+                "base_model": base_model,
+                "tier": "heavy",
+                "heavy_only": is_heavy_only,
+                "heavy_status": "failed",
+            },
+        )
+        raise
+    finally:
+        if work_dir.exists() and not job.get("output_dir"):
+            shutil.rmtree(work_dir, ignore_errors=True)
+
+
 def run_training_job(job: dict[str, Any]) -> dict[str, Any]:
-    """Execute the complete Prosode Cond D+ 1-to-1 Pure-Base LoRA training pipeline inside Daytona."""
+    """Execute Prosode Standard (9B), Heavy-Only (35B), or Unified Dual-Engine (9B + 35B) LoRA training inside Daytona."""
+    tier = str(job.get("tier") or os.environ.get("PROSODE_TIER") or "standard").strip().lower()
+    train_engines = str(
+        job.get("train_engines")
+        or os.environ.get("PROSODE_TRAIN_ENGINES")
+        or ("heavy_only" if (tier == "heavy" or "35b-a3b" in str(job.get("base_model") or "").lower()) else "standard_only")
+    ).strip().lower()
+    if train_engines == "heavy_only":
+        return run_heavy_training_job({**job, "train_engines": "heavy_only"})
+    is_dual = train_engines == "dual"
     import torch
     from peft import LoraConfig, get_peft_model
     from transformers import AutoTokenizer, get_cosine_schedule_with_warmup
 
     t_all = time.time()
+    os.environ.pop("HF_HUB_DISABLE_XET", None)
+    os.environ["HF_XET_HIGH_PERFORMANCE"] = "1"
     torch.backends.cuda.matmul.allow_tf32 = True
     torch.backends.cudnn.allow_tf32 = True
 
@@ -2122,7 +2872,8 @@ def run_training_job(job: dict[str, Any]) -> dict[str, Any]:
     fmt = str(job.get("format") or "post")
     explicit_lora_r = int(job["lora_r"]) if job.get("lora_r") is not None else None
     explicit_lora_alpha = int(job["lora_alpha"]) if job.get("lora_alpha") is not None else None
-    lora_dropout = float(job.get("lora_dropout", 0.10))
+    lora_dropout = float(job.get("lora_dropout", 0.05))
+    neftune_alpha = float(job.get("neftune_alpha", 4.0))
     weight_decay = float(job.get("weight_decay", 0.02))
     explicit_epochs = int(job["epochs"]) if job.get("epochs") is not None else None
     explicit_lr = float(job["learning_rate"]) if job.get("learning_rate") is not None else None
@@ -2174,19 +2925,50 @@ def run_training_job(job: dict[str, Any]) -> dict[str, Any]:
             )
 
         pre2022 = load_or_build_pre2022_foundation(n_cc=n_cc, n_c4=n_c4) if (n_cc + n_c4) > 0 else []
-        user_notes, playbook_obj, playbook_md, playbook_source = extract_notes_and_distill_playbook_gpu(
-            clean_samples,
-            voice_id=voice_id,
-            voice_desc=voice_desc,
-            context_type=fmt,
-            interview_context=interview_context,
-            raw_samples=raw_samples,
-            generation=generation,
-            batch_size=96,
-        )
+        dual_heavy_precomputed: dict[str, Any] | None = None
+        if is_dual:
+            user_notes, playbook_obj, playbook_md, playbook_source, q4b_mdl, q4b_tok = extract_notes_and_distill_playbook_gpu(
+                clean_samples,
+                voice_id=voice_id,
+                voice_desc=voice_desc,
+                context_type=fmt,
+                interview_context=interview_context,
+                raw_samples=raw_samples,
+                generation=generation,
+                batch_size=96,
+                keep_model_loaded=True,
+            )
+            max_heavy_samples = int(job.get("max_heavy_samples") or os.environ.get("PROSODE_HEAVY_MAX_SAMPLES", "200"))
+            heavy_samples, heavy_notes = _select_heavy_stage1_subset(clean_samples, user_notes, max_samples=max_heavy_samples)
+            mixed_inputs, input_kinds, think_plans = _heavy_synthesize_mixed_views_and_traces(
+                heavy_samples, heavy_notes or [], voice_desc=voice_desc, seed=seed, mdl=q4b_mdl, tok=q4b_tok
+            )
+            q4b_mdl = None
+            q4b_tok = None
+            dual_heavy_precomputed = {
+                "clean_report": clean_report,
+                "clean_samples": heavy_samples,
+                "playbook_obj": playbook_obj,
+                "playbook_md": playbook_md,
+                "playbook_source": playbook_source,
+                "mixed_inputs": mixed_inputs,
+                "input_kinds": input_kinds,
+                "think_plans": think_plans,
+            }
+        else:
+            user_notes, playbook_obj, playbook_md, playbook_source = extract_notes_and_distill_playbook_gpu(
+                clean_samples,
+                voice_id=voice_id,
+                voice_desc=voice_desc,
+                context_type=fmt,
+                interview_context=interview_context,
+                raw_samples=raw_samples,
+                generation=generation,
+                batch_size=96,
+            )
 
-        # Prosode V2 Pure-User Recipe: 0 wire-news passages, 100% pure user choppy lossless notes
-        # + 2x voice_edit weighting + 30% shuffled bullet-order view + adaptive ~45-62 step budget
+        # Prosode V2.1 Pure-Deep Recipe: 0 wire-news passages, 100% pure user choppy lossless notes
+        # + 2x voice_edit weighting + 2x multi-view (shuffled + target_words jitter) + r=64/alpha=128 + NEFTune
         pool_info = build_v2_sft_pool(
             clean_samples,
             user_notes,
@@ -2203,7 +2985,7 @@ def run_training_job(job: dict[str, Any]) -> dict[str, Any]:
         bsz = schedule["bsz"]
         grad_accum = schedule["grad_accum"]
         if LOW_VRAM:
-            # One sample at a time on an 8 GB GPU while preserving the exact V2 eff_bsz & step budget
+            # One sample at a time on an 8 GB GPU while preserving the exact V3 eff_bsz & step budget
             bsz, grad_accum = 1, int(schedule["eff_bsz"])
         epochs = schedule["epochs"]
         target_steps = schedule["target_steps"]
@@ -2215,8 +2997,8 @@ def run_training_job(job: dict[str, Any]) -> dict[str, Any]:
 
         prose_pct = 0.0
         print(
-            f"[daytona-train] recipe={PROSODE_V2_RECIPE} voice={voice_id} base={base_model} "
-            f"r={lora_r}/{lora_alpha} dropout={lora_dropout} wd={weight_decay} lr={lr} "
+            f"[daytona-train] recipe={PROSODE_V3_RECIPE} voice={voice_id} base={base_model} "
+            f"r={lora_r}/{lora_alpha} dropout={lora_dropout} neftune={neftune_alpha} wd={weight_decay} lr={lr} "
             f"bsz={bsz}x{grad_accum} (eff_bsz={schedule['eff_bsz']}) "
             f"epochs={epochs} total_steps={schedule['total_steps']} "
             f"pool_repeat={pool_repeat} shuffled_pairs={shuffled_pairs} voice_edits={voice_edits_count} "
@@ -2275,8 +3057,10 @@ def run_training_job(job: dict[str, Any]) -> dict[str, Any]:
         if LOW_VRAM:
             model, cpu_embed = load_pure_base_lm_low_vram(base_model)
             is_mm = False
+            applied_humanbase_key = None
         else:
             model, is_mm = load_pure_base_lm(base_model, device_map="auto")
+            model, applied_humanbase_key = maybe_merge_humanbase_lora(model, base_model)
         model.config.use_cache = False
         model.gradient_checkpointing_enable()
         if hasattr(model, "enable_input_require_grads"):
@@ -2297,7 +3081,33 @@ def run_training_job(job: dict[str, Any]) -> dict[str, Any]:
             lora_kwargs["exclude_modules"] = r".*(visual|vision|audio|multi_modal_projector|merger).*"
 
         model = get_peft_model(model, LoraConfig(**lora_kwargs))
-        optimizer = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=weight_decay)
+        neftune_hook = None
+        if neftune_alpha > 0.0 and cpu_embed is None:
+            emb_layer = model.get_input_embeddings()
+            if emb_layer is not None:
+                def _neftune_fwd_hook(module: Any, _inp: Any, output: Any) -> Any:
+                    if not module.training:
+                        return output
+                    dims = float(output.size(1) * output.size(2))
+                    mag = neftune_alpha / math.sqrt(max(dims, 1.0))
+                    noise = torch.empty_like(output).uniform_(-mag, mag)
+                    return output + noise
+
+                neftune_hook = emb_layer.register_forward_hook(_neftune_fwd_hook)
+
+        if LOW_VRAM:
+            try:
+                import bitsandbytes as bnb
+
+                optimizer = bnb.optim.PagedAdamW8bit(
+                    [p for p in model.parameters() if p.requires_grad],
+                    lr=lr,
+                    weight_decay=weight_decay,
+                )
+            except Exception:
+                optimizer = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=weight_decay)
+        else:
+            optimizer = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=weight_decay)
         total_steps = max(math.ceil(len(encoded) / (bsz * grad_accum)) * epochs, 1)
         scheduler = get_cosine_schedule_with_warmup(optimizer, int(0.08 * total_steps), total_steps)
 
@@ -2305,98 +3115,106 @@ def run_training_job(job: dict[str, Any]) -> dict[str, Any]:
         gstep = 0
         final_loss = 0.0
         epochs_completed = 0
-        early_stop_loss_floor = float(job.get("early_stop_loss_floor", 0.42))
-        for ep in range(epochs):
-            # Length-grouped batching minimizes padding waste at max_seq_len=1152
-            ordered = sorted(encoded, key=lambda x: len(x[0]) + random.randint(-28, 28))
-            batches = [ordered[i : i + bsz] for i in range(0, len(ordered), bsz)]
-            random.shuffle(batches)
-            running_loss, nb = 0.0, 0
-            optimizer.zero_grad(set_to_none=True)
-            for bi, batch in enumerate(batches):
-                max_len = max(len(x[0]) for x in batch)
-                inp = torch.full((len(batch), max_len), tok.pad_token_id, dtype=torch.long, device=device)
-                att = torch.zeros((len(batch), max_len), dtype=torch.long, device=device)
-                lbl = torch.full((len(batch), max_len), -100, dtype=torch.long, device=device)
-                for j, (ids, lb) in enumerate(batch):
-                    L = len(ids)
-                    inp[j, :L] = torch.tensor(ids, dtype=torch.long)
-                    att[j, :L] = 1
-                    lbl[j, :L] = torch.tensor(lb, dtype=torch.long)
-                if cpu_embed is not None:
-                    embeds = cpu_embed[inp.cpu()].to(device).requires_grad_(True)
-                    # Vocabulary logits only where there are labels (batch size is 1 here), not over the prompt
-                    keep = (lbl[0, 1:] != -100).nonzero().squeeze(1)
-                    out = model(inputs_embeds=embeds, attention_mask=att, logits_to_keep=keep)
-                    tok_loss = torch.nn.functional.cross_entropy(
-                        out.logits[0].float(), lbl[0, keep + 1], reduction="none"
-                    )
-                    # Gentle 1.35x opener loss weight on the first 24 target tokens (matching V2 bf16 path)
-                    target_pos = torch.arange(1, tok_loss.numel() + 1, device=device)
-                    weights = torch.where(
-                        target_pos <= 24,
-                        torch.tensor(1.35, device=device, dtype=tok_loss.dtype),
-                        torch.ones_like(tok_loss),
-                    )
-                    loss = (tok_loss * weights).sum() / weights.sum().clamp_min(1.0)
-                    lv = float(loss.detach().cpu())
-                    (loss / grad_accum).backward()
-                    del out, embeds, keep, tok_loss, target_pos, weights, loss, inp, att, lbl
-                    torch.cuda.empty_cache()  # hand cached blocks back so other apps on an 8 GB card keep their VRAM
-                else:
-                    out = model(input_ids=inp, attention_mask=att)
-                    # Gentle 1.35x opener loss weight on the first 24 target tokens so the LoRA owns Sentence 1
-                    # instead of letting Qwen3.5's 2025/2026 web-AI opener prior fire cold after 'Post:\n'.
-                    shift_logits = out.logits[:, :-1, :].contiguous()
-                    shift_labels = lbl[:, 1:].contiguous()
-                    tok_loss = torch.nn.functional.cross_entropy(
-                        shift_logits.view(-1, shift_logits.size(-1)),
-                        shift_labels.view(-1),
-                        ignore_index=-100,
-                        reduction="none",
-                    ).view(shift_labels.shape)
-                    valid_mask = (shift_labels != -100)
-                    target_pos = torch.cumsum(valid_mask.to(torch.long), dim=1)
-                    weights = torch.where(
-                        valid_mask & (target_pos <= 24),
-                        torch.tensor(1.35, device=device, dtype=tok_loss.dtype),
-                        valid_mask.to(tok_loss.dtype),
-                    )
-                    loss = (tok_loss * weights).sum() / weights.sum().clamp_min(1.0)
-                    lv = float(loss.detach().cpu())
-                    (loss / grad_accum).backward()
-                    del out, shift_logits, shift_labels, tok_loss, valid_mask, target_pos, weights, loss, inp, att, lbl
-                running_loss += lv
-                nb += 1
-                if (bi + 1) % grad_accum == 0 or (bi + 1) == len(batches):
-                    torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
-                    optimizer.step()
-                    scheduler.step()
-                    optimizer.zero_grad(set_to_none=True)
-                    gstep += 1
-                    final_loss = round(running_loss / max(nb, 1), 4)
-                    if gstep % 25 == 0 or gstep == total_steps:
-                        print(
-                            f"[{voice_id} ep {ep + 1}/{epochs} step {gstep}/{total_steps}] "
-                            f"loss={final_loss:.4f} ({time.time() - t_train:.1f}s)",
-                            flush=True,
+        early_stop_loss_floor = float(job.get("early_stop_loss_floor", 0.25))
+        try:
+            for ep in range(epochs):
+                # Length-grouped batching minimizes padding waste at max_seq_len=1152
+                ordered = sorted(encoded, key=lambda x: len(x[0]) + random.randint(-28, 28))
+                batches = [ordered[i : i + bsz] for i in range(0, len(ordered), bsz)]
+                random.shuffle(batches)
+                running_loss, nb = 0.0, 0
+                optimizer.zero_grad(set_to_none=True)
+                for bi, batch in enumerate(batches):
+                    max_len = max(len(x[0]) for x in batch)
+                    inp = torch.full((len(batch), max_len), tok.pad_token_id, dtype=torch.long, device=device)
+                    att = torch.zeros((len(batch), max_len), dtype=torch.long, device=device)
+                    lbl = torch.full((len(batch), max_len), -100, dtype=torch.long, device=device)
+                    for j, (ids, lb) in enumerate(batch):
+                        L = len(ids)
+                        inp[j, :L] = torch.tensor(ids, dtype=torch.long)
+                        att[j, :L] = 1
+                        lbl[j, :L] = torch.tensor(lb, dtype=torch.long)
+                    if cpu_embed is not None:
+                        embeds = cpu_embed[inp.cpu()].to(device)
+                        if neftune_alpha > 0.0:
+                            dims = float(embeds.size(1) * embeds.size(2))
+                            mag = neftune_alpha / math.sqrt(max(dims, 1.0))
+                            embeds = embeds + torch.empty_like(embeds).uniform_(-mag, mag)
+                        embeds = embeds.requires_grad_(True)
+                        # Vocabulary logits only where there are labels (batch size is 1 here), not over the prompt
+                        keep = (lbl[0, 1:] != -100).nonzero().squeeze(1)
+                        out = model(inputs_embeds=embeds, attention_mask=att, logits_to_keep=keep)
+                        tok_loss = torch.nn.functional.cross_entropy(
+                            out.logits[0].float(), lbl[0, keep + 1], reduction="none"
                         )
-            epochs_completed = ep + 1
-            # Anti-memorization guard: if epoch mean loss already dropped into the sweet spot (<0.42),
-            # stop cleanly before an extra pass crushes loss toward 0.05 and causes verbatim echo.
-            if (
-                explicit_epochs is None
-                and early_stop_loss_floor > 0.0
-                and epochs_completed >= 2
-                and (ep + 1) < epochs
-                and final_loss <= early_stop_loss_floor
-            ):
-                print(
-                    f"[{voice_id}] Anti-memorization early stop after ep {epochs_completed}/{epochs} "
-                    f"(loss={final_loss:.4f} <= {early_stop_loss_floor:.2f}, steps={gstep})",
-                    flush=True,
-                )
-                break
+                        # Gentle 1.35x opener loss weight on the first 24 target tokens (matching bf16 path)
+                        target_pos = torch.arange(1, tok_loss.numel() + 1, device=device)
+                        weights = torch.where(
+                            target_pos <= 24,
+                            torch.tensor(1.35, device=device, dtype=tok_loss.dtype),
+                            torch.ones_like(tok_loss),
+                        )
+                        loss = (tok_loss * weights).sum() / weights.sum().clamp_min(1.0)
+                        lv = float(loss.detach().cpu())
+                        (loss / grad_accum).backward()
+                        del out, embeds, keep, tok_loss, target_pos, weights, loss, inp, att, lbl
+                        torch.cuda.empty_cache()  # hand cached blocks back so other apps on an 8 GB card keep their VRAM
+                    else:
+                        out = model(input_ids=inp, attention_mask=att)
+                        # Gentle 1.35x opener loss weight on the first 24 target tokens so the LoRA owns Sentence 1
+                        # instead of letting Qwen3.5's 2025/2026 web-AI opener prior fire cold after 'Post:\n'.
+                        shift_logits = out.logits[:, :-1, :].contiguous()
+                        shift_labels = lbl[:, 1:].contiguous()
+                        tok_loss = torch.nn.functional.cross_entropy(
+                            shift_logits.view(-1, shift_logits.size(-1)),
+                            shift_labels.view(-1),
+                            ignore_index=-100,
+                            reduction="none",
+                        ).view(shift_labels.shape)
+                        valid_mask = (shift_labels != -100)
+                        target_pos = torch.cumsum(valid_mask.to(torch.long), dim=1)
+                        weights = torch.where(
+                            valid_mask & (target_pos <= 24),
+                            torch.tensor(1.35, device=device, dtype=tok_loss.dtype),
+                            valid_mask.to(tok_loss.dtype),
+                        )
+                        loss = (tok_loss * weights).sum() / weights.sum().clamp_min(1.0)
+                        lv = float(loss.detach().cpu())
+                        (loss / grad_accum).backward()
+                        del out, shift_logits, shift_labels, tok_loss, valid_mask, target_pos, weights, loss, inp, att, lbl
+                    running_loss += lv
+                    nb += 1
+                    if (bi + 1) % grad_accum == 0 or (bi + 1) == len(batches):
+                        torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+                        optimizer.step()
+                        scheduler.step()
+                        optimizer.zero_grad(set_to_none=True)
+                        gstep += 1
+                        final_loss = round(running_loss / max(nb, 1), 4)
+                        if gstep % 25 == 0 or gstep == total_steps:
+                            print(
+                                f"[{voice_id} ep {ep + 1}/{epochs} step {gstep}/{total_steps}] "
+                                f"loss={final_loss:.4f} ({time.time() - t_train:.1f}s)",
+                                flush=True,
+                            )
+                epochs_completed = ep + 1
+                # Extreme-overfit safety floor (0.08): only stop early if loss collapses near 0.
+                if (
+                    explicit_epochs is None
+                    and early_stop_loss_floor > 0.0
+                    and epochs_completed >= 2
+                    and (ep + 1) < epochs
+                    and final_loss <= early_stop_loss_floor
+                ):
+                    print(
+                        f"[{voice_id}] Anti-memorization early stop after ep {epochs_completed}/{epochs} "
+                        f"(loss={final_loss:.4f} <= {early_stop_loss_floor:.2f}, steps={gstep})",
+                        flush=True,
+                    )
+                    break
+        finally:
+            if neftune_hook is not None:
+                neftune_hook.remove()
         epochs = epochs_completed or epochs
         total_steps = gstep or total_steps
 
@@ -2419,6 +3237,8 @@ def run_training_job(job: dict[str, Any]) -> dict[str, Any]:
             "lora_r": lora_r,
             "lora_alpha": lora_alpha,
             "lora_dropout": lora_dropout,
+            "neftune_alpha": neftune_alpha,
+            "humanbase_r2_key": applied_humanbase_key,
             "weight_decay": weight_decay,
             "learning_rate": lr,
             "epochs": epochs,
@@ -2474,7 +3294,11 @@ def run_training_job(job: dict[str, Any]) -> dict[str, Any]:
             "target_steps": target_steps,
             "total_steps": total_steps,
             "learning_rate": lr,
+            "lora_r": lora_r,
+            "lora_alpha": lora_alpha,
             "lora_dropout": lora_dropout,
+            "neftune_alpha": neftune_alpha,
+            "humanbase_r2_key": applied_humanbase_key,
             "weight_decay": weight_decay,
             "clean_reasons": clean_report["reasons"],
             "final_loss": final_loss,
@@ -2486,6 +3310,62 @@ def run_training_job(job: dict[str, Any]) -> dict[str, Any]:
             "playbook_markdown": playbook_md,
             "local_adapter_dir": str(adapter_dir),
         }
+        if is_dual:
+            # Standard 9B is already uploaded to R2 — publish it live immediately while Heavy 35B trains (~3 min)!
+            send_webhook_status(
+                callback_url,
+                job_id=job_id,
+                voice_id=voice_id,
+                status="training",
+                sandbox_id=sandbox_id or None,
+                extra={
+                    "progress_pct": 60,
+                    "dual_engine": True,
+                    "standard_ready": True,
+                    "heavy_status": "training",
+                    "base_model": base_model,
+                    "recipe_version": TRANSLATOR_RECIPE_VERSION,
+                    "r2_adapter_key": upload_info["adapter_key"] if upload_info else target_adapter_key,
+                    "adapter_key": upload_info["adapter_key"] if upload_info else target_adapter_key,
+                    "clean_samples": len(clean_samples),
+                    "playbook_source": playbook_source,
+                    "playbook": playbook_obj,
+                    "playbook_json": playbook_obj,
+                    "playbook_markdown": playbook_md,
+                },
+            )
+            heavy_adapter_key = str(
+                job.get("heavy_adapter_key")
+                or os.environ.get("PROSODE_HEAVY_ADAPTER_KEY")
+                or re.sub(r"adapter(_gen\d+)?\.tar\.gz$", r"heavy_adapter\1.tar.gz", target_adapter_key)
+            )
+            if heavy_adapter_key == target_adapter_key:
+                heavy_adapter_key = f"adapters/{voice_id}/{job_id}/heavy_adapter.tar.gz"
+            heavy_base_model = str(
+                job.get("heavy_base_model") or os.environ.get("PROSODE_HEAVY_BASE_MODEL") or DEFAULT_HEAVY_BASE_MODEL
+            ).strip()
+            heavy_res = run_heavy_training_job(
+                {
+                    **job,
+                    "base_model": heavy_base_model,
+                    "heavy_base_model": heavy_base_model,
+                    "adapter_key": heavy_adapter_key,
+                    "heavy_adapter_key": heavy_adapter_key,
+                    "train_engines": "dual",
+                    "work_dir": str(work_dir / "heavy"),
+                    "output_dir": str(work_dir / "heavy" / "adapter"),
+                },
+                precomputed=dual_heavy_precomputed,
+                skip_webhooks=True,
+            )
+            result["dual_engine"] = True
+            result["heavy_status"] = "ready"
+            result["heavy_recipe_version"] = HEAVY_V1_RECIPE
+            result["r2_heavy_adapter_key"] = heavy_res.get("r2_heavy_adapter_key") or heavy_adapter_key
+            result["heavy_train_seconds"] = heavy_res.get("train_seconds")
+            result["heavy_final_loss"] = heavy_res.get("final_loss")
+            result["total_seconds"] = round(time.time() - t_all, 1)
+
         send_webhook_status(
             callback_url,
             job_id=job_id,
@@ -2495,8 +3375,8 @@ def run_training_job(job: dict[str, Any]) -> dict[str, Any]:
             extra=result,
         )
         print(
-            f"[daytona-train] READY recipe={TRANSLATOR_RECIPE_VERSION} voice={voice_id} "
-            f"job={job_id} ({total_secs}s)",
+            f"[daytona-train] READY dual={is_dual} recipe={TRANSLATOR_RECIPE_VERSION} voice={voice_id} "
+            f"job={job_id} ({result['total_seconds']}s)",
             flush=True,
         )
         return result
@@ -2535,9 +3415,13 @@ def load_job_from_env_or_args(args: argparse.Namespace) -> dict[str, Any]:
         "samples_r2_key": "PROSODE_SAMPLES_R2_KEY",
         "samples_url": "PROSODE_SAMPLES_URL",
         "base_model": "PROSODE_BASE_MODEL",
+        "heavy_base_model": "PROSODE_HEAVY_BASE_MODEL",
         "adapter_key": "PROSODE_ADAPTER_KEY",
+        "heavy_adapter_key": "PROSODE_HEAVY_ADAPTER_KEY",
         "callback_url": "PROSODE_CALLBACK_URL",
         "format": "PROSODE_FORMAT",
+        "tier": "PROSODE_TIER",
+        "train_engines": "PROSODE_TRAIN_ENGINES",
         "sandbox_id": "DAYTONA_SANDBOX_ID",
     }
     for field, env_name in env_map.items():
@@ -2554,6 +3438,8 @@ def load_job_from_env_or_args(args: argparse.Namespace) -> dict[str, Any]:
 
     if "learning_rate" not in job and os.environ.get("PROSODE_LR", "").strip():
         job["learning_rate"] = float(os.environ["PROSODE_LR"].strip())
+    if "neftune_alpha" not in job and os.environ.get("PROSODE_NEFTUNE_ALPHA", "").strip():
+        job["neftune_alpha"] = float(os.environ["PROSODE_NEFTUNE_ALPHA"].strip())
 
     if "interview_context" not in job and os.environ.get("PROSODE_INTERVIEW_CONTEXT", "").strip():
         raw_ic = os.environ["PROSODE_INTERVIEW_CONTEXT"].strip()

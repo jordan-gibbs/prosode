@@ -1,8 +1,11 @@
 import assert from "node:assert/strict";
-import { handleMcpPayload, LATEST_MCP_VERSION } from "./src/mcp.js";
+import { handleMcpPayload, LATEST_MCP_VERSION, MCP_TOOLS, MCP_SERVER_INSTRUCTIONS } from "./src/mcp.js";
 import { cleanSingleSample } from "./src/cleanroom.js";
 
 const mockAuth = { user: { id: "usr_test", email: "founder@prosode.dev" }, apiKey: { id: "key_1" } };
+
+let lastDraftArgs = null;
+let lastReviseArgs = null;
 
 const mockServices = {
   async getAccountStatus() {
@@ -24,6 +27,7 @@ const mockServices = {
     return { ok: true, voice: { id: "voc_1", slug, status: "ready" } };
   },
   async draftInVoice(_a, args) {
+    lastDraftArgs = args;
     if (args.model === "cold_model") {
       return { ok: false, status: 503, warming: true, retry_after_sec: 20, sandbox_id: "sbx_123", error: "Warming" };
     }
@@ -39,7 +43,11 @@ const mockServices = {
       draft: isTranslate
         ? "Shipped v2.4 on Daytona H200 — latency dropped 38% to 410ms. Details at https://prosode.dev, hat tip @alexchen."
         : "Real human-sounding output.",
-      ...(isTranslate
+      ...(args.return_candidates > 1
+        ? { candidates: [{ text: "Real human-sounding output.", score: 0.99 }, { text: "Alternate crisp draft.", score: 0.94 }] }
+        : {}),
+      ...(args.strict ? { warnings: ["Pruned 1 unsupported sentence in strict mode."] } : {}),
+      ...(isTranslate || args.strict
         ? {
             faithfulness: {
               anchor_recall: 1.0,
@@ -48,6 +56,12 @@ const mockServices = {
               missing_anchors: [],
               hallucinated_tokens: [],
               len_ratio: 0.94,
+              issues: [],
+              unsupported_sentences: [],
+              missing_protected_spans: [],
+              strict_passed: true,
+              invented_quotes: [],
+              rate_unit_mismatches: [],
             },
           }
         : {}),
@@ -56,6 +70,24 @@ const mockServices = {
     };
   },
   async reviseInVoice(_a, args) {
+    lastReviseArgs = args;
+    if (Array.isArray(args.drafts)) {
+      const patched = args.drafts.map((d) =>
+        (args.replacements || []).reduce((acc, r) => acc.replace(r.find, r.replace), d)
+      );
+      return {
+        ok: true,
+        id: "rev_batch_1",
+        model: args.model,
+        generation: 1,
+        revise_mode: "atomic_batch",
+        drafts: patched,
+        applied_count: patched.length,
+        results: patched.map((d, index) => ({ index, draft: d, changed: d !== args.drafts[index], applied_count: 1 })),
+        ...(args.feedback ? { warnings: ["'feedback' is deprecated and ignored by pre-RLHF voice models; pass positive 'replacement_facts' and/or 'avoid' instead."] } : {}),
+        usage: { input_tokens: 0, output_tokens: 0, total_tokens: 0, cost_usd: "0.0000" },
+      };
+    }
     if (args.replacements && !args.feedback && !args.target_span && args.paragraph_index === undefined) {
       let out = args.draft;
       for (const r of args.replacements) {
@@ -82,7 +114,13 @@ const mockServices = {
       draft: "Untouched paragraph.\n\nRevised paragraph with Pangram 4.1 detector intact.",
       original_span: args.target_span || "bad span",
       revised_span: "Revised paragraph with Pangram 4.1 detector intact.",
-      faithfulness: { anchor_recall: 1.0, zero_hallucination: true, copy_4gram: 0.04, missing_anchors: [], hallucinated_tokens: [], len_ratio: 1.0 },
+      ...(args.feedback
+        ? { warnings: ["'feedback' is deprecated and ignored by pre-RLHF voice models; pass positive 'replacement_facts' and/or 'avoid' instead."] }
+        : {}),
+      ...(args.return_candidates > 1
+        ? { candidates: [{ text: "Revised paragraph with Pangram 4.1 detector intact." }, { text: "Second candidate." }] }
+        : {}),
+      faithfulness: { anchor_recall: 1.0, zero_hallucination: true, copy_4gram: 0.04, missing_anchors: [], hallucinated_tokens: [], len_ratio: 1.0, strict_passed: true },
       usage: { input_tokens: 30, output_tokens: 16, total_tokens: 46, cost_usd: "$0.0001" },
     };
   },
@@ -183,16 +221,20 @@ const notifRes = await handleMcpPayload({ jsonrpc: "2.0", method: "notifications
 assert.equal(notifRes.status, 202);
 assert.equal(notifRes.payload, null);
 
-// 3. tools/list returns all 11 tools with annotations
+// 3. tools/list returns all 14 tools with annotations
 const toolsRes = await handleMcpPayload({ jsonrpc: "2.0", id: 2, method: "tools/list" }, mockAuth, mockServices);
 const tools = toolsRes.payload.result.tools;
-assert.equal(tools.length, 11);
+assert.equal(tools.length, 14);
+assert.ok(tools.some((t) => t.name === "enable_pro_voice"));
 const byName = Object.fromEntries(tools.map((t) => [t.name, t]));
 assert.equal(byName.get_account_status.annotations.readOnlyHint, true);
+assert.equal(byName.get_voice_playbook.annotations.readOnlyHint, true);
+assert.equal(byName.get_voice_playbook.annotations.idempotentHint, true);
+assert.equal(byName.update_voice_playbook.annotations.destructiveHint, true);
 assert.equal(byName.save_voice_edit.annotations.destructiveHint, false);
 assert.equal(byName.save_voice_edit.annotations.idempotentHint, false);
 assert.equal(byName.list_voice_edits.annotations.readOnlyHint, true);
-assert.equal(byName.retrain_voice.annotations.destructiveHint, false);
+assert.equal(byName.retrain_voice.annotations.destructiveHint, true);
 assert.equal(byName.delete_voice.annotations.destructiveHint, true);
 assert.ok(byName.draft_in_voice.inputSchema.properties.source_text);
 assert.ok(byName.draft_in_voice.inputSchema.properties.notes);
@@ -200,7 +242,7 @@ assert.ok(byName.draft_in_voice.inputSchema.properties.glossary);
 assert.ok(byName.draft_in_voice.inputSchema.properties.format);
 assert.ok(byName.draft_in_voice.inputSchema.properties.max_chars);
 assert.ok(byName.revise_in_voice.inputSchema.properties.mode);
-assert.deepEqual(byName.revise_in_voice.inputSchema.properties.mode.enum, ["atomic", "reroll_span", "reroll_full"]);
+assert.deepEqual(byName.revise_in_voice.inputSchema.properties.mode.enum, ["atomic", "delete_sentences", "reroll_span", "reroll_full"]);
 assert.ok(byName.revise_in_voice.inputSchema.properties.replacement_facts);
 assert.ok(byName.revise_in_voice.inputSchema.properties.fix_facts);
 assert.ok(byName.revise_in_voice.inputSchema.properties.target_words);
@@ -215,11 +257,28 @@ assert.ok(byName.revise_in_voice.description.includes("replacement_facts"));
 assert.ok(!byName.revise_in_voice.description.includes("ALWAYS"));
 assert.ok(!byName.revise_in_voice.description.includes("NEVER"));
 assert.deepEqual(byName.draft_in_voice.inputSchema.required, ["model"]);
-assert.deepEqual(byName.revise_in_voice.inputSchema.required, ["model", "draft"]);
+assert.deepEqual(byName.revise_in_voice.inputSchema.required, ["model"]);
+for (const field of [
+  "protected_spans",
+  "avoid",
+  "banned_strings",
+  "max_words",
+  "person",
+  "no_anecdotes",
+  "strict",
+  "return_candidates",
+]) {
+  assert.ok(byName.draft_in_voice.inputSchema.properties[field], `draft_in_voice missing ${field}`);
+  assert.ok(byName.revise_in_voice.inputSchema.properties[field], `revise_in_voice missing ${field}`);
+}
+assert.deepEqual(byName.draft_in_voice.inputSchema.properties.person.enum, ["auto", "I", "we", "none"]);
+assert.ok(byName.revise_in_voice.inputSchema.properties.drafts);
+assert.ok(byName.revise_in_voice.inputSchema.properties.deletions);
+assert.ok(byName.revise_in_voice.inputSchema.properties.delete_sentence_indices);
 
-// 4. prompts/list (all 5) & prompts/get for browser collection + website style cloning
+// 4. prompts/list (all 6) & prompts/get for browser collection + website style cloning
 const promptsRes = await handleMcpPayload({ jsonrpc: "2.0", id: 3, method: "prompts/list" }, mockAuth, mockServices);
-assert.equal(promptsRes.payload.result.prompts.length, 5);
+assert.equal(promptsRes.payload.result.prompts.length, 6);
 const browserPrompt = await handleMcpPayload(
   { jsonrpc: "2.0", id: 4, method: "prompts/get", params: { name: "collect_samples_from_browser", arguments: { source: "linkedin_messages", slug: "prosode_li" } } },
   mockAuth,
@@ -233,9 +292,9 @@ const clonePrompt = await handleMcpPayload(
 );
 assert.ok(clonePrompt.payload.result.messages[0].content.text.includes("https://stripe.com/blog"));
 
-// 5. resources/list (all 3) & resources/read prosode://collection-playbook
+// 5. resources/list (all 4) & resources/read prosode://collection-playbook
 const resList = await handleMcpPayload({ jsonrpc: "2.0", id: 6, method: "resources/list" }, mockAuth, mockServices);
-assert.equal(resList.payload.result.resources.length, 3);
+assert.equal(resList.payload.result.resources.length, 4);
 const playbook = await handleMcpPayload(
   { jsonrpc: "2.0", id: 7, method: "resources/read", params: { uri: "prosode://collection-playbook" } },
   mockAuth,
@@ -266,7 +325,7 @@ assert.equal(warmRes.payload.result.structuredContent.warming, true);
 assert.equal(warmRes.payload.result.structuredContent.retry_after_sec, 20);
 assert.equal("sandbox_id" in warmRes.payload.result.structuredContent, false);
 assert.ok(!/daytona/i.test(warmRes.payload.result.structuredContent.message));
-assert.ok(warmRes.payload.result.structuredContent.message.includes("150"));
+assert.ok(warmRes.payload.result.structuredContent.message.includes("180"));
 
 // 8. cleanroom strips quoted Gmail reply chain & mobile signature cleanly
 const emailCleaned = cleanSingleSample(
@@ -518,4 +577,209 @@ assert.equal(oaiBrokeDraft.payload.result.structuredContent.insufficient_credits
 assert.equal(oaiBrokeDraft.payload.result.structuredContent.checkout_url, undefined);
 assert.equal(oaiBrokeDraft.payload.result.structuredContent.info_url, "https://prosode.dev");
 
-console.log("ALL 17 LATE-2026 MCP + 1-TO-1 TRANSLATOR + REVISE_IN_VOICE + OPENAI COMMERCE TESTS PASSED");
+// 18. Phase 1/2 params forward through MCP draft_in_voice & surface candidates, warnings, and extended faithfulness
+const p2Draft = await handleMcpPayload(
+  {
+    jsonrpc: "2.0",
+    id: 23,
+    method: "tools/call",
+    params: {
+      name: "draft_in_voice",
+      arguments: {
+        model: "prosode_founder_x",
+        notes: ["prosode.dev runs Qwen3.5-9B-Base"],
+        protected_spans: ["https://prosode.dev", "`v1/draft`"],
+        avoid: ["open source"],
+        banned_strings: ["delve"],
+        max_words: 80,
+        person: "none",
+        no_anecdotes: true,
+        strict: true,
+        return_candidates: 2,
+      },
+    },
+  },
+  mockAuth,
+  mockServices
+);
+assert.equal(p2Draft.payload.result.isError, undefined);
+assert.deepEqual(lastDraftArgs.protected_spans, ["https://prosode.dev", "`v1/draft`"]);
+assert.deepEqual(lastDraftArgs.avoid, ["open source"]);
+assert.deepEqual(lastDraftArgs.banned_strings, ["delve"]);
+assert.equal(lastDraftArgs.max_words, 80);
+assert.equal(lastDraftArgs.person, "none");
+assert.equal(lastDraftArgs.no_anecdotes, true);
+assert.equal(lastDraftArgs.strict, true);
+assert.equal(lastDraftArgs.return_candidates, 2);
+assert.equal(p2Draft.payload.result.structuredContent.candidates.length, 2);
+assert.equal(p2Draft.payload.result.structuredContent.warnings.length, 1);
+assert.equal(p2Draft.payload.result.structuredContent.faithfulness.strict_passed, true);
+assert.deepEqual(p2Draft.payload.result.structuredContent.faithfulness.missing_protected_spans, []);
+
+// 19. revise_in_voice validates missing draft/drafts and supports batch atomic drafts[] + deprecation warning pass-through
+const missingDraftRes = await handleMcpPayload(
+  {
+    jsonrpc: "2.0",
+    id: 24,
+    method: "tools/call",
+    params: {
+      name: "revise_in_voice",
+      arguments: { model: "prosode_founder_x", replacements: [{ find: "a", replace: "b" }] },
+    },
+  },
+  mockAuth,
+  mockServices
+);
+assert.equal(missingDraftRes.payload.result.isError, true);
+
+const batchRevRes = await handleMcpPayload(
+  {
+    jsonrpc: "2.0",
+    id: 25,
+    method: "tools/call",
+    params: {
+      name: "revise_in_voice",
+      arguments: {
+        model: "prosode_founder_x",
+        drafts: ["Section A is almost ready.", "Section B is almost ready."],
+        replacements: [{ find: "almost ready", replace: "ready" }],
+        deletions: ["filler"],
+        delete_sentence_indices: [2],
+        feedback: "deprecated note",
+      },
+    },
+  },
+  mockAuth,
+  mockServices
+);
+assert.equal(batchRevRes.payload.result.isError, undefined);
+assert.equal(batchRevRes.payload.result.structuredContent.revise_mode, "atomic_batch");
+assert.deepEqual(batchRevRes.payload.result.structuredContent.drafts, ["Section A is ready.", "Section B is ready."]);
+assert.equal(batchRevRes.payload.result.structuredContent.applied_count, 2);
+assert.equal(batchRevRes.payload.result.structuredContent.results.length, 2);
+assert.equal(batchRevRes.payload.result.structuredContent.warnings.length, 1);
+assert.deepEqual(lastReviseArgs.deletions, ["filler"]);
+assert.deepEqual(lastReviseArgs.delete_sentence_indices, [2]);
+
+// 20. Fix 7: revise_in_voice schema exposes delete_sentences + mode='delete_sentences', forwards delete_sentences,
+//     and retrain_voice + MCP_SERVER_INSTRUCTIONS document zero-downtime polling (voice.generation === target_generation)
+const revTool = MCP_TOOLS.find((t) => t.name === "revise_in_voice");
+assert.ok(revTool.inputSchema.properties.delete_sentences, "revise_in_voice schema must expose delete_sentences");
+assert.ok(revTool.inputSchema.properties.mode.enum.includes("delete_sentences"), "revise_in_voice mode must allow delete_sentences");
+assert.ok(MCP_SERVER_INSTRUCTIONS.includes("voice.generation === target_generation"));
+
+const delAliasRes = await handleMcpPayload(
+  {
+    jsonrpc: "2.0",
+    id: 19,
+    method: "tools/call",
+    params: {
+      name: "revise_in_voice",
+      arguments: {
+        model: "prosode_x",
+        draft: "Zero. One. Two. Three.",
+        mode: "delete_sentences",
+        delete_sentences: [0, 3],
+      },
+    },
+  },
+  mockAuth,
+  mockServices
+);
+assert.equal(delAliasRes.payload.result.isError, undefined);
+assert.equal(lastReviseArgs.mode, "delete_sentences");
+assert.deepEqual(lastReviseArgs.delete_sentences, [0, 3]);
+
+const retrainHintRes = await handleMcpPayload(
+  {
+    jsonrpc: "2.0",
+    id: 20,
+    method: "tools/call",
+    params: {
+      name: "retrain_voice",
+      arguments: { model: "prosode_x" },
+    },
+  },
+  mockAuth,
+  {
+    ...mockServices,
+    retrainVoice: async () => ({
+      ok: true,
+      generation: 1,
+      target_generation: 2,
+      zero_downtime: true,
+    }),
+  }
+);
+assert.equal(retrainHintRes.payload.result.isError, undefined);
+assert.ok(
+  retrainHintRes.payload.result.structuredContent.polling_instructions.includes("voice.generation === 2"),
+  "retrain_voice response must include zero-downtime polling_instructions"
+);
+
+// 21. POV/audience/tense/goal/register schemas + forwarding + surgical micro-patch instructions
+const draftTool = MCP_TOOLS.find((t) => t.name === "draft_in_voice");
+for (const field of ["person", "audience", "tense", "goal", "register"]) {
+  assert.ok(draftTool.inputSchema.properties[field], `draft_in_voice schema must expose ${field}`);
+  assert.ok(revTool.inputSchema.properties[field], `revise_in_voice schema must expose ${field}`);
+}
+assert.ok(MCP_SERVER_INSTRUCTIONS.includes("1-4 word micro-patches"), "MCP instructions must document bright-line 1-4 word micro-patches");
+
+const framingDraftRes = await handleMcpPayload(
+  {
+    jsonrpc: "2.0",
+    id: 26,
+    method: "tools/call",
+    params: {
+      name: "draft_in_voice",
+      arguments: {
+        model: "prosode_founder_x",
+        notes: ["moved billing webhooks off SQS"],
+        person: "I",
+        audience: "public",
+        tense: "past",
+        goal: "explain an engineering tradeoff plainly",
+        register: "technical",
+      },
+    },
+  },
+  mockAuth,
+  mockServices
+);
+assert.equal(framingDraftRes.payload.result.isError, undefined);
+assert.equal(lastDraftArgs.person, "I");
+assert.equal(lastDraftArgs.audience, "public");
+assert.equal(lastDraftArgs.tense, "past");
+assert.equal(lastDraftArgs.goal, "explain an engineering tradeoff plainly");
+assert.equal(lastDraftArgs.register, "technical");
+
+const framingRevRes = await handleMcpPayload(
+  {
+    jsonrpc: "2.0",
+    id: 27,
+    method: "tools/call",
+    params: {
+      name: "revise_in_voice",
+      arguments: {
+        model: "prosode_founder_x",
+        draft: "We moved your billing webhooks.",
+        mode: "reroll_full",
+        person: "I",
+        audience: "public",
+        tense: "past",
+        goal: "share a clean update",
+        register: "plain",
+      },
+    },
+  },
+  mockAuth,
+  mockServices
+);
+assert.equal(framingRevRes.payload.result.isError, undefined);
+assert.equal(lastReviseArgs.person, "I");
+assert.equal(lastReviseArgs.audience, "public");
+assert.equal(lastReviseArgs.tense, "past");
+assert.equal(lastReviseArgs.goal, "share a clean update");
+assert.equal(lastReviseArgs.register, "plain");
+
+console.log("ALL 21 LATE-2026 MCP + FRAMING CONTROLS + BATCH ATOMIC + FIX 7 ALIASES + OPENAI COMMERCE TESTS PASSED");

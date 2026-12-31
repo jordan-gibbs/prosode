@@ -5,10 +5,15 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Support - Prosode</title>
   <meta name="description" content="Get help with Prosode custom writing-style models, MCP connections, OAuth 2.1 setup, billing, and data deletion." />
+  <link rel="canonical" href="https://prosode.dev/support" />
+  <link rel="icon" href="/favicon.ico" sizes="any" />
   <link rel="icon" type="image/svg+xml" href="/brand/logo.svg" />
+  <link rel="icon" type="image/png" sizes="48x48" href="/favicon-48x48.png" />
+  <link rel="icon" type="image/png" sizes="96x96" href="/favicon-96x96.png" />
+  <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&family=Instrument+Sans:wght@500;600&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400&family=IBM+Plex+Sans:wght@400;500&family=Instrument+Sans:wght@600&display=swap" rel="stylesheet" />
   <style>
     :root {
       --bg: #F8F8F6;
@@ -33,9 +38,6 @@
       background-repeat: repeat;
       background-size: 512px 512px;
       color: var(--ink);
-      font-family: var(--font-sans);
-      font-size: 15.5px;
-      line-height: 1.65;
       -webkit-font-smoothing: antialiased;
     }
     header { border-bottom: 1px solid var(--border); background: var(--surface); }
@@ -45,32 +47,29 @@
     }
     .brand {
       display: inline-flex; align-items: center; gap: 9px;
-      font-family: var(--font-display); font-size: 17px; font-weight: 600;
       letter-spacing: -0.02em; color: var(--ink); text-decoration: none;
     }
-    .nav-links { display: flex; align-items: center; gap: 18px; font-size: 14px; }
-    .nav-links a { color: var(--ink-secondary); text-decoration: none; }
+    .nav-links { display: flex; align-items: center; gap: 18px; }
+    .nav-links a {
+      font-family: var(--t3-font); font-size: var(--t3-size); font-weight: var(--t3-weight); line-height: var(--t3-lh);
+      color: var(--ink-secondary); text-decoration: none;
+    }
     .nav-links a:hover { color: var(--ink); }
     main { max-width: 760px; margin: 40px auto 72px; padding: 0 24px; }
     .doc-card {
       background: var(--surface); border: 1px solid var(--border);
       border-radius: var(--radius-md); padding: 36px 32px;
     }
-    h1 {
-      margin: 0 0 8px; font-family: var(--font-display); font-size: 32px;
-      font-weight: 600; letter-spacing: -0.025em; line-height: 1.2;
-    }
+    h1 { margin: 0 0 10px; }
     .meta {
-      margin: 0 0 28px; font-family: var(--font-mono); font-size: 12.5px; color: var(--ink-muted);
+      margin: 0 0 28px;
+      font-family: var(--t5-font); font-size: var(--t5-size); font-weight: var(--t5-weight); line-height: var(--t5-lh);
+      color: var(--ink-muted);
     }
-    h2 {
-      margin: 28px 0 10px; font-family: var(--font-display); font-size: 19px;
-      font-weight: 600; letter-spacing: -0.015em;
-    }
+    h2 { margin: 28px 0 10px; }
     p, li { color: var(--ink-secondary); margin: 0 0 12px; max-width: 65ch; }
     ul { padding-left: 20px; margin: 0 0 14px; }
     code {
-      font-family: var(--font-mono); font-size: 13px;
       background: var(--surface-subtle); padding: 2px 5px; border-radius: 4px; color: var(--ink);
     }
     .contact-box {
@@ -81,11 +80,15 @@
     a { color: var(--accent); }
     footer {
       max-width: 760px; margin: 0 auto 48px; padding: 0 24px;
-      display: flex; justify-content: space-between; gap: 16px; font-size: 13px; color: var(--ink-muted);
+      display: flex; justify-content: space-between; gap: 16px;
+      font-family: var(--t5-font); font-size: var(--t5-size); font-weight: var(--t5-weight); line-height: var(--t5-lh);
+      color: var(--ink-muted);
     }
     footer a { color: var(--ink-secondary); text-decoration: none; }
     @media (max-width: 640px) { .doc-card { padding: 24px 20px; } }
   </style>
+  <link rel="stylesheet" href="/assets/paper-theme.css?v=3" />
+  <script src="/assets/paper-atmosphere.js?v=2" defer></script>
 </head>
 <body>
   <header>
@@ -127,7 +130,7 @@
 
       <h2>Account, billing, and data deletion</h2>
       <ul>
-        <li><strong>Delete a voice model:</strong> Delete any voice immediately from <a href="/app">prosode.dev/app</a>, via <code>DELETE /v1/voices/:id</code>, or via the <code>delete_voice</code> MCP tool. Stored samples and LoRA adapter weights are removed from Cloudflare R2 immediately.</li>
+        <li><strong>Delete a writing-style model:</strong> Delete any model immediately from <a href="/app">prosode.dev/app</a>, via <code>DELETE /v1/voices/:id</code>, or via the <code>delete_voice</code> MCP tool. Stored samples and LoRA adapter weights are removed from Cloudflare R2 immediately.</li>
         <li><strong>Delete your entire account or request a refund:</strong> Email <a href="mailto:hello@prosode.dev">hello@prosode.dev</a> from your account email address.</li>
         <li><strong>Privacy &amp; legal:</strong> Read our <a href="/privacy">Privacy Policy</a> and <a href="/terms">Terms of Service</a>.</li>
       </ul>

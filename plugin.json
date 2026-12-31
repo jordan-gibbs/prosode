@@ -1,7 +1,7 @@
 {
   "name": "prosode",
-  "version": "0.4.0",
-  "description": "Train private writing-style LoRAs on 20-200 real samples and render emails, Slack replies, and posts in your real voice over MCP.",
+  "version": "0.6.0",
+  "description": "Train private writing-style LoRAs (Standard 9B + Pro 35B Thinking) on 20-200 real samples and render emails, Slack replies, and posts in your real prose style over MCP.",
   "author": {
     "name": "Jordan Gibbs (Thalient Labs Inc.)",
     "url": "https://prosode.dev"

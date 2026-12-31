@@ -1,0 +1,398 @@
+/* ========================================================================= */
+/* PROSODE UNIFIED ARCHIVAL COTTON PAPER & STUDIO DAYLIGHT THEME             */
+/* Shared across subpages (tools, benchmarks, blog, docs, legal, workspace)  */
+/* ========================================================================= */
+:root {
+  --bg: #F7F5F0;
+  --surface-subtle: #F3F1EC;
+  --surface-frost: rgba(255, 255, 255, 0.90);
+  --surface-topbar: rgba(247, 245, 240, 0.84);
+  --border: #E4E1D9;
+  --border-strong: #C9C5BB;
+
+  /* Unified 5-Style Typographic System */
+  --font-display: 'Instrument Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-sans: 'IBM Plex Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-mono: 'IBM Plex Mono', ui-monospace, SFMono-Regular, monospace;
+
+  /* T1 · Display (page h1 titles only) */
+  --t1-font: var(--font-display);
+  --t1-size: clamp(2.1rem, 3.6vw, 2.85rem);
+  --t1-weight: 600;
+  --t1-lh: 1.06;
+  --t1-ls: -0.035em;
+
+  /* T2 · Heading (section h2, big stat & KPI figures) */
+  --t2-font: var(--font-display);
+  --t2-size: 26px;
+  --t2-weight: 600;
+  --t2-lh: 1.2;
+  --t2-ls: -0.025em;
+
+  /* T3 · Subhead & UI (brand, h3/h4, buttons, nav, tabs, labels, th, strong) */
+  --t3-font: var(--font-sans);
+  --t3-size: 15px;
+  --t3-weight: 500;
+  --t3-lh: 1.4;
+
+  /* T4 · Body (running prose, inputs, td, descriptions) */
+  --t4-font: var(--font-sans);
+  --t4-size: 15px;
+  --t4-weight: 400;
+  --t4-lh: 1.62;
+
+  /* T5 · Mono & Meta (code, pills, kickers, metadata, footer legal/discovery) */
+  --t5-font: var(--font-mono);
+  --t5-size: 12px;
+  --t5-weight: 400;
+  --t5-lh: 1.5;
+}
+
+/* ========================================================================= */
+/* STRICT 5-STYLE TYPOGRAPHIC CONTRACT                                       */
+/* ========================================================================= */
+body {
+  position: relative;
+  overflow-x: clip;
+  background-color: #F7F5F0 !important;
+  background-image: url('/assets/paper-grain.webp?v=2') !important;
+  background-repeat: repeat !important;
+  background-size: 768px 768px !important;
+  font-family: var(--t4-font);
+  font-size: var(--t4-size);
+  font-weight: var(--t4-weight);
+  line-height: var(--t4-lh);
+}
+
+/* T1 · Display */
+h1,
+.t1 {
+  font-family: var(--t1-font);
+  font-size: var(--t1-size);
+  font-weight: var(--t1-weight);
+  line-height: var(--t1-lh);
+  letter-spacing: var(--t1-ls);
+}
+
+/* T2 · Heading */
+h2,
+.t2 {
+  font-family: var(--t2-font);
+  font-size: var(--t2-size);
+  font-weight: var(--t2-weight);
+  line-height: var(--t2-lh);
+  letter-spacing: var(--t2-ls);
+}
+
+/* T3 · Subhead & UI */
+h3,
+h4,
+h5,
+h6,
+strong,
+b,
+dt,
+th,
+label,
+button,
+.brand,
+.btn,
+.nav-link.active,
+.text-link,
+.link-btn,
+.t3 {
+  font-family: var(--t3-font);
+  font-size: var(--t3-size);
+  font-weight: var(--t3-weight);
+  line-height: var(--t3-lh);
+}
+
+/* T4 · Body */
+.nav-link,
+input,
+select,
+textarea,
+td,
+dd,
+.t4 {
+  font-family: var(--t4-font);
+  font-size: var(--t4-size);
+  font-weight: var(--t4-weight);
+  line-height: var(--t4-lh);
+}
+
+/* T5 · Mono & Meta */
+code,
+pre,
+kbd,
+samp,
+small,
+figcaption,
+.mono,
+.t5 {
+  font-family: var(--t5-font);
+  font-size: var(--t5-size);
+  font-weight: var(--t5-weight);
+  line-height: var(--t5-lh);
+}
+
+/* Prevent nested semantic elements from synthesizing a 6th text style */
+h1 strong,
+h1 b,
+h2 strong,
+h2 b,
+h1 a,
+h2 a {
+  font-family: inherit;
+  font-size: inherit;
+  font-weight: inherit;
+}
+
+.t5 strong,
+.t5 b,
+.mono strong,
+.mono b,
+pre strong,
+code strong,
+footer strong,
+footer b {
+  font-family: var(--t5-font);
+  font-size: var(--t5-size);
+  font-weight: var(--t5-weight);
+}
+
+h1 code,
+h2 code,
+h3 code,
+h4 code,
+strong code,
+b code,
+th code,
+label code,
+p code,
+li code,
+td code,
+pre code {
+  font-family: var(--t5-font);
+  font-size: var(--t5-size);
+  font-weight: var(--t5-weight);
+  line-height: var(--t5-lh);
+}
+
+/* Eliminate harsh solid-white top bars: let cotton paper & daylight flow seamlessly */
+.site-header,
+body > header:not(.topbar):not(.gate-header):not(.mobile-topbar) {
+  position: relative !important;
+  top: auto !important;
+  z-index: 10;
+  background: transparent !important;
+  backdrop-filter: none !important;
+  border-bottom: 1px solid rgba(25, 23, 19, 0.085) !important;
+  box-shadow: none !important;
+}
+
+/* Workspace / OAuth sticky chrome matches warm cotton paper instead of harsh white */
+.topbar,
+.gate-header,
+.brand-bar {
+  background: rgba(247, 245, 240, 0.84) !important;
+  backdrop-filter: blur(12px);
+  border-bottom: 1px solid rgba(25, 23, 19, 0.085) !important;
+}
+
+/* Keep main content above base daylight pass without isolating multiply blends */
+main,
+.main-container,
+.app-shell,
+.shell {
+  position: relative;
+}
+
+/* Unified archival vellum elevation + subtle directional down-left shadow on cards */
+.card,
+.doc-card,
+.panel,
+.bench-card,
+.metric-card,
+.kpi-card,
+.summary-card,
+.chart-card,
+.table-card,
+.blog-card,
+.post-card,
+.article-card,
+.tool-card,
+.result-card,
+.callout-card,
+.cta-card,
+.calc-card,
+.compare-card,
+.method-card,
+.sample-card,
+.table-wrap,
+.stats-strip,
+.scenario-bar {
+  background: linear-gradient(218deg, rgba(255, 255, 255, 0.92) 0%, rgba(253, 252, 249, 0.85) 100%);
+  backdrop-filter: blur(8px);
+  border-color: rgba(25, 23, 19, 0.09);
+  border-top-color: rgba(255, 255, 255, 0.95);
+  border-right-color: rgba(255, 255, 255, 0.90);
+  border-bottom-color: rgba(34, 38, 34, 0.12);
+  border-left-color: rgba(34, 38, 34, 0.09);
+  box-shadow:
+    inset -1px 1px 0 rgba(255, 255, 255, 0.92),
+    -2px 3px 6px rgba(28, 30, 26, 0.03),
+    -7px 11px 24px -14px rgba(28, 34, 30, 0.09);
+}
+
+.segmented,
+.lexicon-badge,
+.pill,
+.tag {
+  background: rgba(255, 255, 255, 0.78);
+  border-color: rgba(25, 23, 19, 0.10);
+}
+
+.btn-ghost {
+  background: rgba(255, 255, 255, 0.78);
+  border-color: rgba(25, 23, 19, 0.14);
+}
+
+/* Continuous clean cotton-paper footer across every subpage */
+.site-footer,
+body > footer {
+  position: relative;
+  background: transparent !important;
+  backdrop-filter: none !important;
+  border-top: 1px solid rgba(25, 23, 19, 0.09) !important;
+}
+
+body > footer:not(.site-footer) {
+  padding-top: 20px !important;
+  padding-bottom: 12px !important;
+}
+
+.footer-wash-br {
+  display: none !important;
+}
+
+/* Unified Studio Window Daylight (anchored to top ~960px sheet, scrolls naturally with paper) */
+.prosode-sun-base {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 980px;
+  pointer-events: none;
+  overflow: hidden;
+  -webkit-mask-image: linear-gradient(to bottom, rgba(0, 0, 0, 1) 0%, rgba(0, 0, 0, 0.9) 55%, rgba(0, 0, 0, 0) 100%);
+  mask-image: linear-gradient(to bottom, rgba(0, 0, 0, 1) 0%, rgba(0, 0, 0, 0.9) 55%, rgba(0, 0, 0, 0) 100%);
+}
+
+.prosode-sun-over {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 920px;
+  pointer-events: none;
+  z-index: 40;
+  overflow: hidden;
+  -webkit-mask-image: linear-gradient(to bottom, rgba(0, 0, 0, 1) 0%, rgba(0, 0, 0, 0.85) 52%, rgba(0, 0, 0, 0) 100%);
+  mask-image: linear-gradient(to bottom, rgba(0, 0, 0, 1) 0%, rgba(0, 0, 0, 0.85) 52%, rgba(0, 0, 0, 0) 100%);
+}
+
+.prosode-sun-room {
+  position: absolute;
+  inset: 0;
+  background:
+    radial-gradient(ellipse 68% 64% at 90% 6%, rgba(255, 238, 202, 0.24) 0%, rgba(255, 244, 220, 0.10) 46%, rgba(255, 248, 234, 0) 78%),
+    radial-gradient(ellipse 52% 48% at 8% 82%, rgba(38, 52, 46, 0.05) 0%, rgba(38, 52, 46, 0) 72%);
+  animation: prosodeSunCycle 24s ease-in-out infinite;
+}
+
+.prosode-sun-shadow {
+  position: absolute;
+  inset: -4%;
+  width: 108%;
+  height: 108%;
+  mix-blend-mode: multiply;
+  opacity: 0.078;
+  filter: blur(22px);
+  transform-origin: 92% 4%;
+  animation: prosodeSunDrift 26s ease-in-out infinite;
+}
+
+.prosode-sun-panes {
+  position: absolute;
+  inset: -4%;
+  width: 108%;
+  height: 108%;
+  mix-blend-mode: soft-light;
+  opacity: 0.58;
+  filter: blur(24px);
+  transform-origin: 92% 4%;
+  animation: prosodeSunDrift 26s ease-in-out infinite;
+}
+
+.prosode-sun-over-beams {
+  position: absolute;
+  inset: -4%;
+  width: 108%;
+  height: 108%;
+  mix-blend-mode: soft-light;
+  opacity: 0.30;
+  filter: blur(26px);
+  transform-origin: 92% 4%;
+  animation: prosodeSunDrift 26s ease-in-out infinite;
+}
+
+.prosode-sun-over-shadow {
+  position: absolute;
+  inset: -4%;
+  width: 108%;
+  height: 108%;
+  mix-blend-mode: multiply;
+  opacity: 0.028;
+  filter: blur(22px);
+  transform-origin: 92% 4%;
+  animation: prosodeSunDrift 26s ease-in-out infinite;
+}
+
+@keyframes prosodeSunCycle {
+  0%, 100% { opacity: 0.88; }
+  50% { opacity: 1; }
+}
+
+@keyframes prosodeSunDrift {
+  0%, 100% { transform: translate3d(0, 0, 0); }
+  50% { transform: translate3d(-14px, 9px, 0); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .prosode-sun-room,
+  .prosode-sun-shadow,
+  .prosode-sun-panes,
+  .prosode-sun-over-beams,
+  .prosode-sun-over-shadow {
+    animation: none !important;
+  }
+}
+
+/* Mobile/touch GPU compositor safety (fixes Android Skia/Vulkan SVG mask+blur+blend corruption) */
+@media (max-width: 920px), (hover: none) and (pointer: coarse) {
+  .prosode-sun-over,
+  .prosode-sun-shadow,
+  .prosode-sun-panes,
+  .prosode-sun-over-beams,
+  .prosode-sun-over-shadow {
+    display: none !important;
+  }
+  .prosode-sun-base {
+    -webkit-mask-image: none !important;
+    mask-image: none !important;
+  }
+  .prosode-sun-room {
+    animation: none !important;
+  }
+}

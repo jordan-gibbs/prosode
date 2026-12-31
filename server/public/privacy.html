@@ -5,10 +5,15 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Privacy Policy - Prosode</title>
   <meta name="description" content="How Prosode handles your writing samples, private voice adapters, billing, and data deletion." />
-  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='2' y='14' width='4' height='12' rx='1' fill='%23111210'/%3E%3Crect x='10' y='4' width='4' height='22' rx='1' fill='%23111210'/%3E%3Crect x='18' y='10' width='4' height='8' rx='1' fill='%230E6245'/%3E%3Crect x='26' y='12' width='4' height='14' rx='1' fill='%23111210'/%3E%3C/svg%3E" />
+  <link rel="canonical" href="https://prosode.dev/privacy" />
+  <link rel="icon" href="/favicon.ico" sizes="any" />
+  <link rel="icon" type="image/svg+xml" href="/brand/logo.svg" />
+  <link rel="icon" type="image/png" sizes="48x48" href="/favicon-48x48.png" />
+  <link rel="icon" type="image/png" sizes="96x96" href="/favicon-96x96.png" />
+  <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&family=Instrument+Sans:wght@500;600&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400&family=IBM+Plex+Sans:wght@400;500&family=Instrument+Sans:wght@600&display=swap" rel="stylesheet" />
   <style>
     :root {
       --bg: #F8F8F6;
@@ -33,9 +38,6 @@
       background-repeat: repeat;
       background-size: 512px 512px;
       color: var(--ink);
-      font-family: var(--font-sans);
-      font-size: 15.5px;
-      line-height: 1.65;
       -webkit-font-smoothing: antialiased;
     }
 
@@ -58,9 +60,6 @@
       display: inline-flex;
       align-items: center;
       gap: 9px;
-      font-family: var(--font-display);
-      font-size: 17px;
-      font-weight: 600;
       letter-spacing: -0.02em;
       color: var(--ink);
       text-decoration: none;
@@ -70,10 +69,13 @@
       display: flex;
       align-items: center;
       gap: 18px;
-      font-size: 14px;
     }
 
     .nav-links a {
+      font-family: var(--t3-font);
+      font-size: var(--t3-size);
+      font-weight: var(--t3-weight);
+      line-height: var(--t3-lh);
       color: var(--ink-secondary);
       text-decoration: none;
     }
@@ -93,34 +95,30 @@
       padding: 36px 32px;
     }
 
-    h1 {
-      margin: 0 0 8px;
-      font-family: var(--font-display);
-      font-size: 32px;
-      font-weight: 600;
-      letter-spacing: -0.025em;
-      line-height: 1.2;
-    }
+    h1 { margin: 0 0 10px; }
 
     .meta {
       margin: 0 0 28px;
-      font-family: var(--font-mono);
-      font-size: 12.5px;
+      font-family: var(--t5-font);
+      font-size: var(--t5-size);
+      font-weight: var(--t5-weight);
+      line-height: var(--t5-lh);
       color: var(--ink-muted);
     }
 
-    h2 {
-      margin: 28px 0 10px;
-      font-family: var(--font-display);
-      font-size: 19px;
-      font-weight: 600;
-      letter-spacing: -0.015em;
-    }
+    h2 { margin: 28px 0 10px; }
 
     p, li {
       color: var(--ink-secondary);
       margin: 0 0 12px;
       max-width: 65ch;
+    }
+
+    code {
+      background: var(--surface-subtle);
+      padding: 2px 5px;
+      border-radius: 4px;
+      color: var(--ink);
     }
 
     ul {
@@ -156,7 +154,10 @@
       display: flex;
       justify-content: space-between;
       gap: 16px;
-      font-size: 13px;
+      font-family: var(--t5-font);
+      font-size: var(--t5-size);
+      font-weight: var(--t5-weight);
+      line-height: var(--t5-lh);
       color: var(--ink-muted);
     }
 
@@ -169,6 +170,8 @@
       .doc-card { padding: 24px 20px; }
     }
   </style>
+  <link rel="stylesheet" href="/assets/paper-theme.css?v=3" />
+  <script src="/assets/paper-atmosphere.js?v=2" defer></script>
 </head>
 <body>
   <header>
@@ -193,16 +196,16 @@
   <main>
     <article class="doc-card">
       <h1>Privacy Policy</h1>
-      <p class="meta">Effective December 9, 2026 · Operated by Thalient Labs Inc. (prosode.dev)</p>
+      <p class="meta">Updated December 17, 2026 · Operated by Thalient Labs Inc. (prosode.dev)</p>
 
-      <p>Prosode trains private voice models from your writing. Here is what we collect, how we store and process it, and how you can delete it.</p>
+      <p>Prosode trains private writing-style models from your writing. Here is what we collect, how we store and process it, and how you can delete it.</p>
 
       <h2>1. Data you provide</h2>
       <ul>
         <li><strong>Account details:</strong> Your email address and authentication identifier provided when you sign in through Clerk (Google, GitHub, or email/password).</li>
-        <li><strong>Writing samples:</strong> Past emails, posts, articles, or excerpts you upload through the console, HTTP API, or MCP server to train a custom voice model.</li>
-        <li><strong>Drafting prompts:</strong> Drafts, bullet notes, optional glossaries, and optional context sent to <code style="font-family: var(--font-mono); font-size: 13px;">/v1/draft</code>, <code style="font-family: var(--font-mono); font-size: 13px;">/v1/revise</code>, <code style="font-family: var(--font-mono); font-size: 13px;">/v1/chat/completions</code>, or <code style="font-family: var(--font-mono); font-size: 13px;">/v1/mcp</code> to generate text.</li>
-        <li><strong>Saved cloud edits (optional):</strong> Draft edits you explicitly save via <code style="font-family: var(--font-mono); font-size: 13px;">save_voice_edit</code> or the Writing Studio to improve your own private voice in Generation 2+ retrains.</li>
+        <li><strong>Writing samples:</strong> Past emails, posts, articles, or excerpts you upload through the console, HTTP API, or MCP server to train a custom writing-style model.</li>
+        <li><strong>Drafting prompts:</strong> Drafts, bullet notes, optional glossaries, and optional context sent to <code>/v1/draft</code>, <code>/v1/revise</code>, <code>/v1/chat/completions</code>, or <code>/v1/mcp</code> to generate text.</li>
+        <li><strong>Saved cloud edits &amp; playbooks (optional):</strong> Draft edits you explicitly save via <code>save_voice_edit</code> (including optional <code>playbook_rule</code> preferences) and Cloud Style Playbooks auto-distilled during training or updated via <code>PATCH /v1/voices/:idOrSlug/playbook</code> to guide your own private writing-style models and Generation 2+ retrains.</li>
         <li><strong>Billing details:</strong> Payments and credit top-ups are handled directly by Stripe. Prosode never sees or stores your full card number.</li>
       </ul>
 
@@ -212,7 +215,7 @@
       <h2>3. Infrastructure and subprocessors</h2>
       <ul>
         <li><strong>Cloudflare (Workers, D1, R2, KV):</strong> Edge API routing, OAuth 2.1 token storage, account metadata, usage metering, and encrypted storage of your samples and private voice adapters.</li>
-        <li><strong>Daytona (ephemeral GPU sandboxes):</strong> Runs isolated fine-tuning jobs (~3 minutes) and on-demand drafting inference using open-weights <code>Qwen3.5-9B-Base</code> and <code>DeBERTa-v3</code> models. Training sandboxes are destroyed immediately upon adapter upload; inference sandboxes scale to zero when idle and retain no customer text on disk after shutdown.</li>
+        <li><strong>Daytona (ephemeral GPU sandboxes):</strong> Runs isolated 100% pure-user fine-tuning jobs (~50s on GPU, ~2 min end-to-end including sandbox boot and upload) and on-demand drafting inference using open-weights <code>Qwen3.5-9B-Base</code> and <code>DeBERTa-v3</code> models. Training sandboxes are destroyed immediately upon adapter upload; inference sandboxes scale to zero when idle and retain no customer text on disk after shutdown.</li>
         <li><strong>Clerk:</strong> User authentication and session management.</li>
         <li><strong>Stripe:</strong> Live checkout and prepaid credit billing.</li>
         <li><strong>Resend:</strong> Transactional emails (for example, notifying you when a voice finishes training).</li>
@@ -222,7 +225,7 @@
       <p>For billing, reliability, and abuse prevention, we record per-request token counts, latency, and cost in <code>usage_events</code>, and per-MCP-tool metadata (tool name, outcome, latency, OAuth client name, and user agent) in <code>mcp_calls</code>. We never store the text of your drafting prompts, context, or generated outputs in <code>usage_events</code> or <code>mcp_calls</code>. Operational <code>mcp_calls</code> metadata logs are retained for up to 90 days and then purged. Training samples, saved edits, and private LoRA adapters remain stored only until you delete the voice or your account.</p>
 
       <h2>5. Deletion and control</h2>
-      <p class="max-w-prose">Delete any voice model at any time from the workspace console, HTTP API (<code style="font-family: var(--font-mono); font-size: 13px;">DELETE /v1/voices/:id</code>), or MCP (<code style="font-family: var(--font-mono); font-size: 13px;">delete_voice</code>). Deleting a voice immediately removes its stored training samples and LoRA adapter weights from Cloudflare R2 and deletes the database record. To delete your entire account, email <a href="mailto:hello@prosode.dev">hello@prosode.dev</a>.</p>
+      <p class="max-w-prose">Delete any writing-style model at any time from the workspace console, HTTP API (<code>DELETE /v1/voices/:id</code>), or MCP (<code>delete_voice</code>). Deleting a model immediately removes its stored training samples, Cloud Style Playbook, and LoRA adapter weights from Cloudflare R2 and deletes the database record. To delete your entire account, email <a href="mailto:hello@prosode.dev">hello@prosode.dev</a>.</p>
 
       <h2>6. Contact</h2>
       <p>Questions or privacy requests: <a href="mailto:hello@prosode.dev">hello@prosode.dev</a>.</p>

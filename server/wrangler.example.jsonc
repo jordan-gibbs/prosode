@@ -4,11 +4,22 @@
   "account_id": "<YOUR_CLOUDFLARE_ACCOUNT_ID>",
   "main": "src/index.js",
   "compatibility_date": "2026-12-01",
+  "observability": {
+    "enabled": true,
+    "head_sampling_rate": 1
+  },
   "assets": {
     "directory": "./public",
     "binding": "ASSETS",
     "html_handling": "none",
-    "run_worker_first": ["/", "/app", "/app/", "/privacy", "/privacy/", "/terms", "/terms/", "/llms-full.txt"]
+    "run_worker_first": [
+      "/*",
+      "!/assets/*",
+      "!/brand/*",
+      "!/favicon*",
+      "!/apple-touch-icon*",
+      "!/site.webmanifest"
+    ]
   },
   "kv_namespaces": [
     {
@@ -36,14 +47,33 @@
   ],
   "vars": {
     "MAX_CONTEXT_TOKENS": "32000",
-    "INPUT_PRICE_PER_M_CENTS": "40",
-    "OUTPUT_PRICE_PER_M_CENTS": "150",
+    "INPUT_PRICE_PER_M_CENTS": "300",
+    "OUTPUT_PRICE_PER_M_CENTS": "1000",
+    "HEAVY_INPUT_PRICE_PER_M_CENTS": "600",
+    "HEAVY_OUTPUT_PRICE_PER_M_CENTS": "2000",
+    "HEAVY_VOICE_PRICE_CENTS": "1000",
     "EXTRA_VOICE_PRICE_CENTS": "1000",
+    "STARTER_CREDIT_MICROS": "3000000",
+    "LEGACY_V2_PRICING_CUTOFF": "2026-12-25 07:00:00",
     "PUBLIC_BASE_URL": "https://your-prosode-domain.example.com",
     "DEFAULT_BASE_MODEL": "Qwen/Qwen3.5-9B-Base",
+    "HEAVY_BASE_MODEL": "Qwen/Qwen3.5-35B-A3B",
     "RESEND_FROM": "Prosode <hello@your-prosode-domain.example.com>",
     "DAYTONA_API_URL": "https://app.daytona.io/api",
-    "DAYTONA_INFER_SNAPSHOT": "prosode-infer-v3",
+    "DAYTONA_INFER_SNAPSHOT": "prosode-infer-v8-l40s-fp8",
+    "DAYTONA_INFER_FALLBACK_SNAPSHOT": "prosode-infer-v8-h100-fp8",
+    "DAYTONA_INFER_FALLBACK_SNAPSHOTS": "prosode-infer-v8-h100-fp8,prosode-infer-v7-l40s-fp8,prosode-infer-v5",
+    "DAYTONA_INFER_SPOT": "true",
+    "DAYTONA_INFER_SPOT_FIRST_LADDER": "true",
+    "DAYTONA_TRAIN_SPOT": "true",
+    "DAYTONA_INFER_AUTO_STOP_MIN": "5",
+    "DAYTONA_HEAVY_INFER_SNAPSHOT": "prosode-heavy-infer-v3-pro6000",
+    "DAYTONA_HEAVY_INFER_FALLBACK_SNAPSHOT": "prosode-heavy-infer-v2-h100",
+    "DAYTONA_HEAVY_INFER_SPOT": "true",
+    "DAYTONA_HEAVY_INFER_SPOT_FIRST_LADDER": "true",
+    "DAYTONA_HEAVY_AUTO_STOP_MIN": "5",
+    "VLLM_MAX_NUM_BATCHED_TOKENS": "4096",
+    "VLLM_ENABLE_V1_MULTIPROCESSING": "0",
     "WARM_INFERENCE": "false",
     "R2_BUCKET": "prosode-adapters"
   }

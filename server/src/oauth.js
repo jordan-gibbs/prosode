@@ -415,6 +415,52 @@ export async function getOAuthClient(env, clientId) {
   return null;
 }
 
+const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]", "::1"]);
+
+/**
+ * RFC 8252 Section 7.3 loopback redirect URI matching:
+ * Exact match always succeeds; additionally, for registered `http://` loopback URIs
+ * (`localhost`, `127.0.0.1`, `[::1]`), allow any ephemeral loopback port when scheme,
+ * host, pathname, and search match (required by Codex CLI and Claude Code CIMD).
+ */
+export function matchesRegisteredRedirectUri(registeredUris, requestedUri) {
+  if (!requestedUri || !Array.isArray(registeredUris) || registeredUris.length === 0) {
+    return false;
+  }
+  if (registeredUris.includes(requestedUri)) {
+    return true;
+  }
+  let reqUrl;
+  try {
+    reqUrl = new URL(requestedUri);
+  } catch {
+    return false;
+  }
+  if (reqUrl.protocol !== "http:" || !LOOPBACK_HOSTS.has(reqUrl.hostname.toLowerCase())) {
+    return false;
+  }
+  for (const reg of registeredUris) {
+    let regUrl;
+    try {
+      regUrl = new URL(reg);
+    } catch {
+      continue;
+    }
+    if (regUrl.protocol !== "http:") continue;
+    if (!LOOPBACK_HOSTS.has(regUrl.hostname.toLowerCase())) continue;
+    if (
+      regUrl.hostname.toLowerCase() === reqUrl.hostname.toLowerCase() &&
+      regUrl.pathname === reqUrl.pathname &&
+      regUrl.search === reqUrl.search &&
+      !regUrl.hash &&
+      !reqUrl.hash
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export async function validateAuthorizeParams(params, env) {
   const responseType = String(params.response_type || "").trim();
   const clientId = String(params.client_id || "").trim();
@@ -447,7 +493,7 @@ export async function validateAuthorizeParams(params, env) {
       error_description: "Unknown OAuth client_id. Register via POST /oauth/register first.",
     };
   }
-  if (!redirectUri || !client.redirect_uris.includes(redirectUri)) {
+  if (!redirectUri || !matchesRegisteredRedirectUri(client.redirect_uris, redirectUri)) {
     return {
       ok: false,
       error: "invalid_redirect_uri",

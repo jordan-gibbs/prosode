@@ -91,16 +91,17 @@ def test_adaptive_epoch_step_budget_across_corpus_sizes() -> None:
         )
         sched = pool["schedule"]
         assert sched["pool_repeat"] == 1, f"NEVER duplicate base samples >1x (n={n} got repeat={sched['pool_repeat']})"
-        expected_epochs = 3 if n < 110 else 2
+        expected_epochs = 3 if n < 60 else 2
         expected_eff_bsz = 4 if n < 60 else 8
-        expected_lr = 4.5e-5 if n < 55 else (6.5e-5 if n < 60 else (7.5e-5 if n < 110 else 9.0e-5))
-        expected_r = 16 if n < 60 else 32
+        expected_lr = 1.4e-4 if n < 60 else 1.5e-4
+        expected_r = 32
         assert sched["epochs"] == expected_epochs, f"n={n}: expected epochs={expected_epochs}, got {sched['epochs']}"
         assert sched["eff_bsz"] == expected_eff_bsz, f"n={n}: expected eff_bsz={expected_eff_bsz}, got {sched['eff_bsz']}"
         assert abs(sched["learning_rate"] - expected_lr) < 1e-9, f"n={n}: expected lr={expected_lr}, got {sched['learning_rate']}"
         assert sched["lora_r"] == expected_r, f"n={n}: expected lora_r={expected_r}, got {sched['lora_r']}"
+        assert sched["lora_alpha"] == 64, f"n={n}: expected lora_alpha=64, got {sched['lora_alpha']}"
         assert len(pool["sft_examples"]) == pool["base_pool_size"]
-        assert pool["shuffled_pairs"] == int(round(n * 0.30)), f"n={n} shuffled_pairs={pool['shuffled_pairs']}"
+        assert pool["shuffled_pairs"] == n, f"n={n} shuffled_pairs={pool['shuffled_pairs']}"
         print(
             f"  [schedule n={n:3d}] base_pool={pool['base_pool_size']:3d} shuffled={pool['shuffled_pairs']:2d} "
             f"repeat={sched['pool_repeat']} eff_bsz={sched['eff_bsz']:2d} epochs={sched['epochs']} "
@@ -198,8 +199,10 @@ def test_playbook_sanitizer_real_excerpts_fallback_and_js_parity() -> None:
     assert pb["channel"] == "x_post"
     assert pb["recommended_params"]["return_candidates"] == 2  # English voice -> 2
     assert pb["recommended_params"]["person"] == "I"  # Dominant corpus pronoun overrides hallucinated "we"
-    assert pb["recommended_params"]["target_words_min"] < pb["recommended_params"]["target_words_max"]
-    assert pb["recommended_params"]["target_words_max"] < 200  # Calibrated to corpus p20-p85, NOT LLM's 999/5!
+    assert pb["word_range"]["min"] < pb["word_range"]["max"]
+    assert pb["word_range"]["max"] < 200  # Calibrated to corpus p20-p85, NOT LLM's 999/5!
+    assert "target_words_min" not in pb["recommended_params"]
+    assert "target_words_max" not in pb["recommended_params"]
 
     real_corpus_blob = "\n".join(s["text"] for s in en_samples)
     for ex in pb["exemplars"]:
@@ -318,7 +321,43 @@ def test_infer_server_routes_v2_identically_to_v3() -> None:
         fmt="memo",
         context=None,
     )
+    res_v2_1 = daytona_infer_server._resolve_prompt_and_mode(
+        recipe_version=cleanroom.PROSODE_V2_1_RECIPE,
+        mode="auto",
+        source_text=src,
+        facts=None,
+        prompt=None,
+        voice_description="Direct founder voice",
+        target_words=None,
+        fmt="memo",
+        context=None,
+    )
+    res_v2_2 = daytona_infer_server._resolve_prompt_and_mode(
+        recipe_version=cleanroom.PROSODE_V2_2_RECIPE,
+        mode="auto",
+        source_text=src,
+        facts=None,
+        prompt=None,
+        voice_description="Direct founder voice",
+        target_words=None,
+        fmt="memo",
+        context=None,
+    )
+    res_v3_hb = daytona_infer_server._resolve_prompt_and_mode(
+        recipe_version=cleanroom.PROSODE_V3_RECIPE,
+        mode="auto",
+        source_text=src,
+        facts=None,
+        prompt=None,
+        voice_description="Direct founder voice",
+        target_words=None,
+        fmt="memo",
+        context=None,
+    )
     assert res_v2 == res_v3, "PROSODE_V2_RECIPE must route identically to HUMAN_FAITHFUL_V3_RECIPE"
+    assert res_v2_1 == res_v3, "PROSODE_V2_1_RECIPE must route identically to HUMAN_FAITHFUL_V3_RECIPE"
+    assert res_v2_2 == res_v3, "PROSODE_V2_2_RECIPE must route identically to HUMAN_FAITHFUL_V3_RECIPE"
+    assert res_v3_hb == res_v3, "PROSODE_V3_RECIPE must route identically to HUMAN_FAITHFUL_V3_RECIPE"
     assert res_v2[1] == "human_faithful_v3"
     assert "Source draft:" not in res_v2[0]
 
@@ -564,6 +603,107 @@ def test_fix6_playbook_distiller_polish() -> None:
     assert "->" not in q_ex["beat_breakdown"], f"1-sentence question got multi-beat chain: {q_ex['beat_breakdown']}"
 
 
+def test_user_feedback_polish_emdash_lowercase_and_translate_echo() -> None:
+    src = "Exa returns text for 4.4 million podcast episodes. Set snapshotAsOf on prosode.dev."
+    raw = "Exa returns text—like transcripts for 4.4 million podcast episodes—and no video. next month's run uses snapshotAsOf. in Exa's evals prosode.dev holds."
+    cleaned = cleanroom.clean_generated_text(raw, source_text=src)
+    assert ". Next month's run" in cleaned, f"Lowercase sentence start not capitalized: {cleaned}"
+    assert ". In Exa's evals" in cleaned, f"Lowercase sentence start not capitalized: {cleaned}"
+    assert "snapshotAsOf" in cleaned and "prosode.dev" in cleaned
+    sel_em = cleanroom.select_best_translation_candidate([raw], source_text=src)
+    assert "—" not in sel_em["text"], f"Em-dash leaked in final selected output: {sel_em['text']}"
+
+    src_long = (
+        "Bright Data is a web data platform that sells proxies, scraping APIs, pre-built datasets, "
+        "and a Web Archive of more than 770 billion pages for teams building large training corpora."
+    )
+    copy_cand = (
+        "Bright Data is a web data platform that sells proxies, scraping APIs, pre-built datasets, "
+        "and a Web Archive of more than 770 billion pages for teams building training corpora."
+    )
+    fresh_cand = (
+        "Teams building large corpora turn to Bright Data for its proxies, scraping APIs, pre-built datasets, "
+        "and a Web Archive spanning over 770 billion pages."
+    )
+    sel = cleanroom.select_best_translation_candidate([copy_cand, fresh_cand], source_text=src_long, strict=True)
+    assert sel["chosen_index"] == 1, f"Expected fresh rewrite to beat verbatim echo in strict mode: {sel}"
+    assert "verbatim_echo" in sel["all_scores"][0]["violations"]
+
+
+def test_humanbase_infer_server_helper_no_nameerror_and_cache_hit() -> None:
+    import tempfile
+
+    assert callable(daytona_infer_server._has_r2_credentials)
+    eng = daytona_infer_server.DaytonaInferenceEngine()
+    assert eng.humanbase_active is False
+    assert eng.humanbase_r2_key is None
+
+    saved_env = {k: os.environ.get(k) for k in ("R2_ACCOUNT_ID", "R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY", "PROSODE_HUMANBASE_MERGED_DIR", "PROSODE_HUMANBASE_R2_KEY")}
+    try:
+        # Without R2 credentials -> cleanly returns original base_model_path (never NameError!)
+        for k in ("R2_ACCOUNT_ID", "R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY"):
+            os.environ.pop(k, None)
+        assert daytona_infer_server._has_r2_credentials() is False
+        assert eng._maybe_prepare_humanbase_merged_dir("/tmp/base") == "/tmp/base"
+        assert eng.humanbase_active is False
+
+        # With R2 credentials + cached marker dir -> reuses cache & flips humanbase_active=True
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            (td_path / ".prosode_hb_key").write_text("base/humanbase_v2.tar.gz", encoding="utf-8")
+            (td_path / "config.json").write_text("{}", encoding="utf-8")
+            os.environ["R2_ACCOUNT_ID"] = "acct_test"
+            os.environ["R2_ACCESS_KEY_ID"] = "ak_test"
+            os.environ["R2_SECRET_ACCESS_KEY"] = "sk_test"
+            os.environ["PROSODE_HUMANBASE_MERGED_DIR"] = str(td_path)
+            os.environ["PROSODE_HUMANBASE_R2_KEY"] = "base/humanbase_v2.tar.gz"
+            assert daytona_infer_server._has_r2_credentials() is True
+            out = eng._maybe_prepare_humanbase_merged_dir("/tmp/base")
+            assert out == str(td_path)
+            assert eng.humanbase_active is True
+            assert eng.humanbase_r2_key == "base/humanbase_v2.tar.gz"
+
+        # Split-object R2 helper seamlessly reassembles .part0 + .part1
+        class _FakeBody:
+            def __init__(self, b: bytes):
+                self._b = b
+            def read(self) -> bytes:
+                return self._b
+
+        class _FakeS3:
+            def __init__(self, objs: dict[str, bytes]):
+                self._objs = objs
+            def get_object(self, Bucket: str, Key: str):
+                if Key not in self._objs:
+                    raise KeyError(Key)
+                return {"Body": _FakeBody(self._objs[Key])}
+
+        s3_split = _FakeS3({"base/hb.tar.gz.part0": b"hello-", "base/hb.tar.gz.part1": b"world"})
+        assert daytona_infer_server._download_r2_object_maybe_split(s3_split, "b", "base/hb.tar.gz") == b"hello-world"
+        assert daytona_train_job._download_r2_object_maybe_split(s3_split, "b", "base/hb.tar.gz") == b"hello-world"
+    finally:
+        for k, v in saved_env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+
+def test_single_newline_long_samples_segment_cleanly_no_too_long() -> None:
+    # Reproduce kamallenw_eh2 bug: 660w+ multi-paragraph prose separated by single \n (no \n\n)
+    para = (
+        "Once I got checked into the emergency room, I noticed there were no other patients sitting in the hallway. "
+        "The fluorescent lights hummed overhead while the nurse took my vitals and wrote down every number carefully on a clipboard. "
+        "Ten minutes later a resident walked in and asked how long the symptoms had been building before I decided to drive over."
+    )
+    long_single_nl = "\n".join(f"Section {i + 1} entry detail: {para}" for i in range(18))
+    assert cleanroom.effective_word_count(long_single_nl) > 900
+    rep = cleanroom.clean_corpus([long_single_nl])
+    assert rep["reasons"].get("too_long", 0) == 0, f"Single-newline long doc should segment cleanly, got: {rep['reasons']}"
+    assert rep["kept_count"] >= 4, f"Expected >=4 clean chunks, got {rep['kept_count']}"
+    assert all(110 <= s["words"] <= 380 for s in rep["samples"])
+
+
 def main() -> None:
     tests = [
         test_shuffle_note_bullets_preserves_anchors_and_changes_order,
@@ -578,6 +718,9 @@ def main() -> None:
         test_fix4_dropped_bullet_outranks_over_max_chars,
         test_fix5_unconditional_max_words_enforcement,
         test_fix6_playbook_distiller_polish,
+        test_user_feedback_polish_emdash_lowercase_and_translate_echo,
+        test_humanbase_infer_server_helper_no_nameerror_and_cache_hit,
+        test_single_newline_long_samples_segment_cleanly_no_too_long,
     ]
     for fn in tests:
         print(f"RUN {fn.__name__} ...")

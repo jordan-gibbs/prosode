@@ -1,8 +1,8 @@
-# Connecting Claude Code, Codex CLI, Gemini CLI, and Cursor to Prosode V2
+# Connecting Claude Code, Codex CLI, Gemini CLI, and Cursor to Prosode (`v0.6.0`)
 
-## Option A: Hosted Prosode Cloud (Zero GPU Setup, 1st Voice Free)
+## Option A: Hosted Prosode Cloud (Zero GPU Setup, 1st Standard 9B Style Free + $3 Credits)
 
-No API key to copy. Browser OAuth 2.1 + PKCE handles sign-in automatically. Includes 100% pure-user V2 LoRA training (~45-60s GPU training) and Cloud Voice Playbooks (`get_voice_playbook`, `update_voice_playbook`, `GET`/`PATCH /v1/voices/:id/playbook`).
+No API key to copy and no card required. Browser OAuth 2.1 + PKCE handles sign-in automatically. Includes 100% pure-user Standard 9B (`Qwen/Qwen3.5-9B-Base`, `$3/$10` per 1M tokens) + Prosode Pro 35B Thinking (`Qwen/Qwen3.5-35B-A3B` FP8, `$6/$20` per 1M tokens; included on every `$10` paid style or free upgrade for existing pre-launch styles via `enable_pro_voice`) under ONE slug, plus Cloud Style Playbooks (`get_voice_playbook`, `update_voice_playbook`, `GET`/`PATCH /v1/voices/:id/playbook`).
 
 ### Claude Code
 ```bash
@@ -34,7 +34,7 @@ gemini extensions install https://github.com/jordan-gibbs/prosode
 
 ## Option B: Self-Hosted Local GPU (Stdio MCP)
 
-1. Train a V2 pure-user LoRA + auto-distilled Playbook and start your local inference server:
+1. Train a pure-user LoRA + auto-distilled Playbook and start your local inference server (for 8GB+ GPUs, add `--low-vram --gguf --llamacpp-dir /path/to/llama.cpp` when training and `--backend llamacpp` when serving):
 ```bash
 python engine/prosode_cli.py train --voice my_style --samples samples.jsonl --output ./adapters/my_style
 python engine/prosode_cli.py playbook --adapter ./adapters/my_style

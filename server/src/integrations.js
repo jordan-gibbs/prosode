@@ -1,8 +1,9 @@
 /**
  * Prosode External Integrations & Pricing Math (Pure Web APIs)
  *
- *  - Exact micro-dollar pricing ($1.20/1M input, $4.50/1M output, $10/extra voice;
- *    grandfathered early users created before LEGACY_PRICING_CUTOFF stay on $0.40/$1.50)
+ *  - Exact micro-dollar pricing ($3.00/1M input, $10.00/1M output, $3 free starter credits,
+ *    $10/extra style; grandfathered cohorts stay locked: pre-LEGACY_PRICING_CUTOFF at $0.40/$1.50,
+ *    pre-LEGACY_V2_PRICING_CUTOFF at $1.20/$4.50)
  *  - Stripe Checkout + Web Crypto HMAC-SHA256 webhook verification
  *  - Resend transactional emails
  *  - 100% Daytona Cold-GPU training & multi-LoRA inference dispatcher (via ./daytona.js)
@@ -14,12 +15,13 @@ import {
   invokeDaytonaInference,
   invokeDaytonaRevise,
   isDaytonaConfigured,
+  isTrainingSandboxDead,
   isWarmInferenceEnabled,
   pollAndBootstrapTrainingSandbox,
   spawnTrainingSandbox,
 } from "./daytona.js";
 
-export { deleteSandboxById, pollAndBootstrapTrainingSandbox };
+export { deleteSandboxById, isTrainingSandboxDead, pollAndBootstrapTrainingSandbox };
 
 const textEncoder = new TextEncoder();
 
@@ -31,34 +33,84 @@ function parseUtcTimestampMs(ts) {
   return Date.parse(iso);
 }
 
-export function isGrandfatheredUser(user, env = {}) {
-  const cutoffStr = String(env.LEGACY_PRICING_CUTOFF || "2026-12-09 22:45:00").trim();
-  if (!cutoffStr || !user || !user.created_at) return false;
+export function getUserPricingTier(user, env = {}) {
+  if (!user || !user.created_at) return "standard";
   const userMs = parseUtcTimestampMs(user.created_at);
-  const cutoffMs = parseUtcTimestampMs(cutoffStr);
-  if (!Number.isFinite(userMs) || !Number.isFinite(cutoffMs)) return false;
-  return userMs < cutoffMs;
+  if (!Number.isFinite(userMs)) return "standard";
+
+  const v1CutoffStr = String(
+    env.LEGACY_PRICING_CUTOFF !== undefined ? env.LEGACY_PRICING_CUTOFF : "2026-12-09 22:45:00"
+  ).trim();
+  const v1CutoffMs = v1CutoffStr ? parseUtcTimestampMs(v1CutoffStr) : NaN;
+  if (Number.isFinite(v1CutoffMs) && userMs < v1CutoffMs) {
+    return "legacy";
+  }
+
+  const v2CutoffStr = String(
+    env.LEGACY_V2_PRICING_CUTOFF !== undefined ? env.LEGACY_V2_PRICING_CUTOFF : "2026-12-25 07:00:00"
+  ).trim();
+  const v2CutoffMs = v2CutoffStr ? parseUtcTimestampMs(v2CutoffStr) : NaN;
+  if (Number.isFinite(v2CutoffMs) && userMs < v2CutoffMs) {
+    return "legacy_v2";
+  }
+
+  return "standard";
+}
+
+export function isGrandfatheredUser(user, env = {}) {
+  return getUserPricingTier(user, env) !== "standard";
+}
+
+export function isLegacyHeavyUpgradeEligible(user, env = {}) {
+  if (!user || !user.created_at) return false;
+  const userMs = parseUtcTimestampMs(user.created_at);
+  if (!Number.isFinite(userMs)) return false;
+  const cutoffStr = String(
+    env.LEGACY_HEAVY_UPGRADE_CUTOFF !== undefined ? env.LEGACY_HEAVY_UPGRADE_CUTOFF : "2026-12-26 00:00:00"
+  ).trim();
+  const cutoffMs = cutoffStr ? parseUtcTimestampMs(cutoffStr) : NaN;
+  return Number.isFinite(cutoffMs) && userMs < cutoffMs;
 }
 
 export function getPricingConfig(env = {}, user = null) {
-  const standardInput = Number(env.INPUT_PRICE_PER_M_CENTS || 120);
-  const standardOutput = Number(env.OUTPUT_PRICE_PER_M_CENTS || 450);
+  const standardInput = Number(env.INPUT_PRICE_PER_M_CENTS || 300);
+  const standardOutput = Number(env.OUTPUT_PRICE_PER_M_CENTS || 1000);
+  const heavyInput = Number(env.HEAVY_INPUT_PRICE_PER_M_CENTS || 600);
+  const heavyOutput = Number(env.HEAVY_OUTPUT_PRICE_PER_M_CENTS || 2000);
+  const legacyV2Input = Number(env.LEGACY_V2_INPUT_PRICE_PER_M_CENTS || 120);
+  const legacyV2Output = Number(env.LEGACY_V2_OUTPUT_PRICE_PER_M_CENTS || 450);
   const legacyInput = Number(env.LEGACY_INPUT_PRICE_PER_M_CENTS || 40);
   const legacyOutput = Number(env.LEGACY_OUTPUT_PRICE_PER_M_CENTS || 150);
-  const legacy = user ? isGrandfatheredUser(user, env) : false;
+  const tier = user ? getUserPricingTier(user, env) : "standard";
+  const legacy = tier !== "standard";
+  const activeInput = tier === "legacy" ? legacyInput : tier === "legacy_v2" ? legacyV2Input : standardInput;
+  const activeOutput = tier === "legacy" ? legacyOutput : tier === "legacy_v2" ? legacyV2Output : standardOutput;
   const extraVoicePriceCents = Number(env.EXTRA_VOICE_PRICE_CENTS || 1000);
+  const heavyVoicePriceCents = Number(env.HEAVY_VOICE_PRICE_CENTS || extraVoicePriceCents || 1000);
+  const freeLegacyHeavyUpgrade = user ? isLegacyHeavyUpgradeEligible(user, env) : false;
+  const rawStarter = env.STARTER_CREDIT_MICROS;
+  const starterCreditMicros =
+    rawStarter !== undefined && String(rawStarter).trim() !== "" ? Number(rawStarter) : 3_000_000;
   return {
     maxContextTokens: Number(env.MAX_CONTEXT_TOKENS || 32000),
-    inputPricePerMCents: legacy ? legacyInput : standardInput,
-    outputPricePerMCents: legacy ? legacyOutput : standardOutput,
+    inputPricePerMCents: activeInput,
+    outputPricePerMCents: activeOutput,
     standardInputPricePerMCents: standardInput,
     standardOutputPricePerMCents: standardOutput,
+    heavyInputPricePerMCents: heavyInput,
+    heavyOutputPricePerMCents: heavyOutput,
     legacyPricing: legacy,
-    pricingTier: legacy ? "legacy" : "standard",
+    pricingTier: tier,
+    freeLegacyHeavyUpgrade,
+    starterCreditMicros,
+    starterCreditCents: Math.round(starterCreditMicros / 10000),
     extraVoicePriceCents,
     extraVoicePriceMicros: extraVoicePriceCents * 10000,
+    heavyVoicePriceCents,
+    heavyVoicePriceMicros: heavyVoicePriceCents * 10000,
     publicBaseUrl: String(env.PUBLIC_BASE_URL || "https://prosode.dev").replace(/\/+$/, ""),
     defaultBaseModel: String(env.DEFAULT_BASE_MODEL || "Qwen/Qwen3.5-9B-Base"),
+    heavyBaseModel: String(env.HEAVY_BASE_MODEL || "Qwen/Qwen3.5-35B-A3B"),
   };
 }
 
@@ -74,14 +126,21 @@ export function estimateTokens(text) {
 /**
  * Exact micro-dollar cost calculation (1 USD = 1,000,000 micros; 1 cent = 10,000 micros).
  *
- * Standard: 120 cents / 1M input ($1.20), 450 cents / 1M output ($4.50).
- * Legacy grandfathered accounts: 40 cents / 1M input ($0.40), 150 cents / 1M output ($1.50).
+ * Standard: 300 cents / 1M input ($3.00), 1000 cents / 1M output ($10.00).
+ * Heavy (35B Thinking): 600 cents / 1M input ($6.00), 2000 cents / 1M output ($20.00) -- never grandfathered.
+ * Legacy v2 grandfathered accounts (Dec 9 - Dec 25, 2026): 120 / 450 cents ($1.20 / $4.50) on Standard only.
+ * Legacy v1 grandfathered accounts (pre-Dec 9, 2026): 40 / 150 cents ($0.40 / $1.50) on Standard only.
  */
-export function calculateCostMicros(inputTokens, outputTokens, env = {}, user = null) {
-  const { inputPricePerMCents, outputPricePerMCents } = getPricingConfig(env, user);
+export function calculateCostMicros(inputTokens, outputTokens, env = {}, user = null, options = {}) {
+  const cfg = getPricingConfig(env, user);
+  const modelTier = typeof options === "string" ? options : options?.tier || "standard";
+  const normTier = String(modelTier).trim().toLowerCase();
+  const isPro = normTier === "pro" || normTier === "heavy";
+  const inRate = isPro ? cfg.heavyInputPricePerMCents : cfg.inputPricePerMCents;
+  const outRate = isPro ? cfg.heavyOutputPricePerMCents : cfg.outputPricePerMCents;
   const inTok = Math.max(0, Math.floor(Number(inputTokens) || 0));
   const outTok = Math.max(0, Math.floor(Number(outputTokens) || 0));
-  return Math.ceil((inTok * inputPricePerMCents + outTok * outputPricePerMCents) / 100);
+  return Math.ceil((inTok * inRate + outTok * outRate) / 100);
 }
 
 export function microsToUsdString(micros) {
@@ -94,21 +153,27 @@ export function microsToUsdString(micros) {
 
 export async function createCheckoutSession(
   env,
-  { user, kind = "credits", amountCents, voiceId = null, voiceSlug = null, successUrl, cancelUrl }
+  { user, kind = "credits", amountCents, voiceId = null, voiceSlug = null, tier = "standard", successUrl, cancelUrl }
 ) {
   if (!env.STRIPE_SECRET_KEY) {
     return { ok: false, status: 503, error: "Stripe billing not configured yet" };
   }
 
   const pricing = getPricingConfig(env);
-  const isExtraVoice = kind === "extra_voice";
+  const isEnablePro = kind === "enable_pro" || kind === "enable_heavy";
+  const isExtraVoice = kind === "extra_voice" || isEnablePro;
+  const normTier = String(tier || "standard").trim().toLowerCase();
+  const isPro = isEnablePro || normTier === "pro" || normTier === "heavy";
+  const defaultVoiceCents = isPro ? pricing.heavyVoicePriceCents : pricing.extraVoicePriceCents;
   const cents = isExtraVoice
-    ? pricing.extraVoicePriceCents
+    ? Math.max(500, Math.round(Number(amountCents) || defaultVoiceCents))
     : Math.max(500, Math.min(50000, Math.round(Number(amountCents) || 1000)));
 
-  const productName = isExtraVoice
-    ? `Prosode custom voice fine-tune${voiceSlug ? ` (${voiceSlug})` : ""}`
-    : `Prosode API credit top-up ($${(cents / 100).toFixed(2)})`;
+  const productName = isEnablePro
+    ? `Prosode Pro (35B Thinking) engine unlock${voiceSlug ? ` (${voiceSlug})` : ""}`
+    : isExtraVoice
+      ? `Prosode writing style - Standard 9B + Pro 35B${voiceSlug ? ` (${voiceSlug})` : ""}`
+      : `Prosode API credit top-up ($${(cents / 100).toFixed(2)})`;
 
   const params = new URLSearchParams();
   params.set("mode", "payment");
@@ -118,7 +183,7 @@ export async function createCheckoutSession(
   params.set("line_items[0][price_data][unit_amount]", String(cents));
   params.set("line_items[0][price_data][product_data][name]", productName);
   params.set("line_items[0][quantity]", "1");
-  params.set("metadata[kind]", isExtraVoice ? "extra_voice" : "credits");
+  params.set("metadata[kind]", isEnablePro ? "enable_pro" : isExtraVoice ? "extra_voice" : "credits");
   params.set("metadata[user_id]", user.id);
   params.set("metadata[credit_micros]", String(cents * 10000));
   if (voiceId) params.set("metadata[voice_id]", voiceId);
@@ -126,8 +191,11 @@ export async function createCheckoutSession(
 
   if (user.stripe_customer_id) {
     params.set("customer", user.stripe_customer_id);
-  } else if (user.email) {
-    params.set("customer_email", user.email);
+  } else {
+    params.set("customer_creation", "always");
+    if (user.email) {
+      params.set("customer_email", user.email);
+    }
   }
 
   const res = await fetch("https://api.stripe.com/v1/checkout/sessions", {
@@ -153,7 +221,7 @@ export async function createCheckoutSession(
     id: data.id,
     url: data.url,
     amount_cents: cents,
-    kind: isExtraVoice ? "extra_voice" : "credits",
+    kind: isEnablePro ? "enable_pro" : isExtraVoice ? "extra_voice" : "credits",
   };
 }
 
@@ -241,6 +309,21 @@ export async function handleStripeWebhook(request, env, { onVoiceUnlocked } = {}
     return { ok: true, ignored: true, reason: "missing_user_id_metadata" };
   }
 
+  // Idempotency guard: prevent double-crediting or duplicate extra-voice jobs on Stripe webhook retries
+  const dedupeKv = env.WAITLIST || env.INFER_SANDBOX || null;
+  const dedupeKey = session.id ? `stripe:session:${session.id}` : event.id ? `stripe:evt:${event.id}` : null;
+  if (dedupeKv && dedupeKey) {
+    try {
+      const already = await dedupeKv.get(dedupeKey);
+      if (already) {
+        return { ok: true, duplicate: true, session_id: session.id || null };
+      }
+      await dedupeKv.put(dedupeKey, new Date().toISOString(), { expirationTtl: 14 * 24 * 60 * 60 });
+    } catch {
+      // Non-fatal if KV unavailable in test mocks
+    }
+  }
+
   if (session.customer) {
     await env.DB.prepare(
       `UPDATE users SET stripe_customer_id = COALESCE(stripe_customer_id, ?) WHERE id = ?`
@@ -249,14 +332,19 @@ export async function handleStripeWebhook(request, env, { onVoiceUnlocked } = {}
       .run();
   }
 
-  if (kind === "extra_voice" && meta.voice_id && typeof onVoiceUnlocked === "function") {
+  if (
+    (kind === "extra_voice" || kind === "enable_pro" || kind === "enable_heavy") &&
+    meta.voice_id &&
+    typeof onVoiceUnlocked === "function"
+  ) {
     const unlockResult = await onVoiceUnlocked({
       voiceId: meta.voice_id,
       userId,
+      kind,
       costCents: amountCents || getPricingConfig(env).extraVoicePriceCents,
       sessionId: session.id,
     });
-    return { ok: true, handled: "extra_voice", unlockResult };
+    return { ok: true, handled: kind, unlockResult };
   }
 
   // Default: credit user's balance (works for both credit top-ups and prepaid extra-voice credits)
@@ -341,6 +429,33 @@ export async function sendVoiceReadyEmail(env, { to, slug, sampleCount, metrics 
   });
 }
 
+export async function sendVoiceFailedRefundEmail(env, { to, slug, refundUsd, errorMessage }) {
+  const baseUrl = getPricingConfig(env).publicBaseUrl;
+  const lines = [
+    `Your voice training for ${slug} failed before completing.`,
+    "",
+    `We automatically credited $${refundUsd} back to your Prosode account balance, so your next voice training will use that credit automatically with no extra charge.`,
+  ];
+  if (errorMessage) {
+    lines.push("", `Error details: ${String(errorMessage).slice(0, 320)}`);
+  }
+  lines.push(
+    "",
+    "Retry in your workspace:",
+    `${baseUrl}/app`,
+    "",
+    "If you need a hand, just reply to this email.",
+    "",
+    "Prosode"
+  );
+
+  return sendEmail(env, {
+    to,
+    subject: `Training failed for ${slug} ($${refundUsd} credited back)`,
+    text: lines.join("\n"),
+  });
+}
+
 // ============================================================================
 // GPU BACKEND DISPATCHER (100% Daytona REST API, Cold by Default, $0/hr Idle)
 // ============================================================================
@@ -357,7 +472,9 @@ function normalizeEngineResponse(res, fallbackError = "Daytona inference failed"
       ok: false,
       configured: Boolean(res.configured),
       warming: Boolean(res.warming),
+      ...(res.warmingCause ? { warmingCause: res.warmingCause } : {}),
       sandboxId: res.sandboxId || null,
+      ...(res.snapshot ? { snapshot: res.snapshot } : {}),
       status: res.status || 502,
       error: res.error || fallbackError,
     };
@@ -395,15 +512,20 @@ function normalizeEngineResponse(res, fallbackError = "Daytona inference failed"
       }
     : null;
 
+  const reasoningTokens = Number(data?.usage?.reasoning_tokens ?? 0);
+  const proseTokens = Number(data?.usage?.prose_tokens ?? 0);
+
   return {
     ok: true,
     configured: true,
     provider: "daytona",
     sandboxId: res.sandboxId || data.sandbox_id || null,
+    ...(res.snapshot ? { snapshot: res.snapshot } : {}),
     coldStart: Boolean(res.coldStart),
     text,
     inferredFormat: typeof data.inferred_format === "string" ? data.inferred_format : null,
     reviseMode: typeof data.revise_mode === "string" ? data.revise_mode : null,
+    locator: data.locator ?? null,
     revisedSpan: typeof data.revised_span === "string" ? data.revised_span : null,
     originalSpan: typeof data.original_span === "string" ? data.original_span : null,
     appliedReplacements: Array.isArray(data.applied_replacements) ? data.applied_replacements : null,
@@ -411,17 +533,19 @@ function normalizeEngineResponse(res, fallbackError = "Daytona inference failed"
     faithfulness,
     inputTokens,
     outputTokens,
+    reasoningTokens,
+    proseTokens,
     latencyMs: Number(res.latencyMs || 0),
     raw: data,
   };
 }
 
-export async function callInferenceEngine(env, payload) {
-  const res = await invokeDaytonaInference(env, payload);
+export async function callInferenceEngine(env, payload, options = {}) {
+  const res = await invokeDaytonaInference(env, payload, options);
   return normalizeEngineResponse(res, "Daytona inference failed");
 }
 
-export async function callReviseEngine(env, payload) {
-  const res = await invokeDaytonaRevise(env, payload);
+export async function callReviseEngine(env, payload, options = {}) {
+  const res = await invokeDaytonaRevise(env, payload, options);
   return normalizeEngineResponse(res, "Daytona revision failed");
 }

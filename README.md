@@ -12,22 +12,24 @@
   <a href="https://glama.ai/mcp/servers/jordan-gibbs/prosode"><img src="https://glama.ai/mcp/servers/jordan-gibbs/prosode/badges/score.svg" alt="Prosode MCP server on Glama" /></a>
   <a href="https://www.tensorblock.co/mcp/servers/github-jordan-gibbs-prosode-d7259e3d"><img src="https://mcp-index.tensorblock.co/v1/servers/github-jordan-gibbs-prosode-d7259e3d/badge.svg" alt="Indexed on TensorBlock MCP Index" /></a>
   <a href="./benchmarks/README.md"><img src="https://img.shields.io/badge/Pangram%204.1-100%25%20Human%20Written-0E6245?style=flat-square" alt="Pangram 4.1 100% Human" /></a>
-  <a href="https://huggingface.co/Qwen/Qwen3.5-9B-Base"><img src="https://img.shields.io/badge/base-Qwen3.5--9B--Base%20(pre--RLHF)-575A54?style=flat-square" alt="Pure Pre-RLHF Base" /></a>
+  <a href="https://huggingface.co/Qwen/Qwen3.5-9B-Base"><img src="https://img.shields.io/badge/base-Qwen3.5--9B--Base%20%2B%2035B--A3B-575A54?style=flat-square" alt="Dual-Engine Pre-RLHF Base" /></a>
 </p>
 
 # Prosode
 
-We built Prosode V2, a two-layer writing-style system that pairs a **100% pure-user pre-RLHF LoRA** (`prosode_v2_pure_user` on `Qwen/Qwen3.5-9B-Base`, **zero generic default-tone dilution**, trained in ~45-60s on an H100 or H200) with an auto-distilled **Cloud Voice Playbook** (post anatomy, verbatim structural exemplars, and persistent custom rules).
+We built Prosode as a two-layer writing-style prose renderer that pairs **100% pure-user LoRA adapters** (**zero generic default-tone dilution**) with an auto-distilled **Cloud Style Playbook** (post anatomy, verbatim structural exemplars, and persistent custom rules).
 
-It pairs each adapter with inference-time NLI semantic fact reranking (`cross-encoder/nli-deberta-v3-small` for English; `MoritzLaurer/mDeBERTa-v3-base-mnli-xnli` for multilingual) and exposes the model over MCP (`https://prosode.dev/v1/mcp`) and REST. Your coding agent loads the Voice Playbook, supplies choppy factual notes (with exact numbers, ticket IDs, and URLs), and Prosode renders the final prose in your real writing style with zero invented claims.
+In `v0.6.0`, every paid writing style runs a **Dual-Engine Architecture** under ONE slug: **Standard 9B** (`Qwen/Qwen3.5-9B-Base`, pre-RLHF, trained in ~45-60s on GPU for fast daily emails, replies, and posts) plus **Prosode Pro 35B Thinking** (`Qwen/Qwen3.5-35B-A3B` FP8 MoE with native `<think>` planning for 250-1,000+ word essays, technical articles, and deep rewrites).
+
+Each adapter pairs with inference-time NLI semantic fact reranking (`cross-encoder/nli-deberta-v3-small` for English; `MoritzLaurer/mDeBERTa-v3-base-mnli-xnli` for French, German, Spanish, Japanese, and multilingual prose), explicit framing locks (`person`, `audience`, `tense`, `goal`, `register`, `no_anecdotes`, `strict`, `sentence_audit`), and `$0` edge revisions over MCP (`https://prosode.dev/v1/mcp`) and REST. Your coding agent loads the Playbook, supplies choppy factual notes (with exact numbers, ticket IDs, and URLs), and Prosode renders the final prose in your real writing style with zero invented claims.
 
 <p align="center">
   <img src="assets/human-agent-model.png" alt="Split reasoning from prose rendering: Human knows what to say, Agent brings the facts, Fine-tuned model renders your writing style" width="100%" />
 </p>
 
-## Quickstart (3 Minutes, First Model Fine-Tune Free)
+## Quickstart (3 Minutes, First Standard 9B Style Free + $3 Credits)
 
-Connect the hosted Streamable HTTP MCP (`https://prosode.dev/v1/mcp`, Browser OAuth 2.1) or jump to [Self-Hosting](#self-hosting) to run on your own CUDA GPU.
+Connect the hosted Streamable HTTP MCP (`https://prosode.dev/v1/mcp`, Browser OAuth 2.1, no card required) or jump to [Self-Hosting](#self-hosting) to run on your own CUDA GPU.
 
 ```bash
 # Claude Code
@@ -45,40 +47,40 @@ For **T3 Code** (Settings / MCP Gateway), **Claude** (Settings -> Connectors -> 
 
 ## Agent-Driven Setup
 
-We include [`SKILL.md`](./SKILL.md), [`AGENTS.md`](./AGENTS.md), [`CLAUDE.md`](./CLAUDE.md), [`GEMINI.md`](./GEMINI.md), and [`llms.txt`](./llms.txt) so coding agents handle the entire setup process, from gathering example messages to training and calling the model.
+We include [`SKILL.md`](./SKILL.md), [`AGENTS.md`](./AGENTS.md), [`CLAUDE.md`](./CLAUDE.md), [`GEMINI.md`](./GEMINI.md), and [`llms.txt`](./llms.txt) so coding agents handle the entire setup process, from gathering example messages to training and calling the prose renderer.
 
 Point Claude Code, Cursor, Codex, Gemini CLI, or Antigravity at the repository and the agent will do the rest: gather 20 to 200 real messages for one channel, run the cleanroom filter, train your LoRA adapter, and wire up `draft_in_voice`.
 
 > Read `SKILL.md` in `https://github.com/jordan-gibbs/prosode`. Set up Prosode locally if a 24GB+ CUDA GPU is available (or connect the hosted MCP if not), help me collect 30-100 real messages for one channel, train my writing-style LoRA, and route human-facing drafts through `draft_in_voice`.
 
-## How It Works (Prosode V2 Two-Layer Architecture)
+## How It Works (Dual-Engine V2 Architecture)
 
 <p align="center">
   <img src="assets/pipeline-architecture.png" alt="Prosode 4-stage pipeline" width="100%" />
 </p>
 
-1. **Zero-Orphan Cleanroom ([`engine/cleanroom.py`](./engine/cleanroom.py)):** Filters 20 to 200 single-format samples, dropping email signatures, quoted threads, newsletter CTAs, AI pastes, and broken media references while preserving inline factual URLs and bypassing cleanroom length filters for user-approved `voice_edits`.
-2. **100% Pure-User Pre-RLHF Training + Auto-Distilled Playbook ([`engine/daytona_train_job.py`](./engine/daytona_train_job.py)):** Extracts lossless 5 to 14 word choppy fact bullets, adds a **30% shuffled bullet-order view** so the model does not overfit input ordering, and trains a **100% pure-user LoRA** (`prosode_v2_pure_user`, **zero generic default-tone dilution**) with an adaptive step budget on pure pre-RLHF `Qwen/Qwen3.5-9B-Base` (~45-60s GPU training, 3.7x faster than V1). In the same Stage 1 pass, Prosode auto-distills a **Cloud Voice Playbook** (post anatomy, bullet-prep rules, verbatim exemplars, and persistent `custom_rules` accessible via `get_voice_playbook`, `update_voice_playbook`, and `GET`/`PATCH /v1/voices/:id/playbook`) that survives Generation-2+ retrains.
-3. **Multi-LoRA + NLI Inference & Zero-AI-Rewrite Revisions ([`engine/daytona_infer_server.py`](./engine/daytona_infer_server.py)):** Samples `K=6` candidates through vLLM or PEFT (~2-5s warm GPU pass) and scores them with `DeBERTa-v3` / `mDeBERTa` NLI + exact anchor and polarity checks. Edits go through `/revise` using instant edge `atomic` patches, `delete_sentences`, or targeted `reroll_span` regeneration from positive `replacement_facts` so no RLHF chat model ever rewrites the final text.
+1. **Zero-Orphan Cleanroom ([`engine/cleanroom.py`](./engine/cleanroom.py)):** Filters 20 to 200 single-format samples across English and European/multilingual corpora, dropping email signatures, quoted threads, newsletter CTAs, AI pastes, and broken media references while preserving inline factual URLs and bypassing cleanroom length filters for user-approved `voice_edits`.
+2. **100% Pure-User Dual-Engine Training + Auto-Distilled Playbook ([`engine/daytona_train_job.py`](./engine/daytona_train_job.py)):** Extracts lossless 5 to 14 word choppy fact bullets, adds a **30% shuffled bullet-order view** so the adapter does not overfit input ordering, and trains a **100% pure-user LoRA** (`prosode_v2_pure_user`, **zero generic default-tone dilution**) with an adaptive step budget on pure pre-RLHF `Qwen/Qwen3.5-9B-Base` (~45-60s GPU training, 3.7x faster than V1). Paid `$10` styles (or `enable_pro_voice` upgrades) also train a **Prosode Pro 35B Thinking** (`Qwen/Qwen3.5-35B-A3B` FP8) adapter under the exact same slug. In the same Stage 1 pass, Prosode auto-distills a **Cloud Style Playbook** (post anatomy, bullet-prep rules, verbatim exemplars, and persistent `custom_rules` accessible via `get_voice_playbook`, `update_voice_playbook`, and `GET`/`PATCH /v1/voices/:id/playbook`) that survives Generation-2+ retrains.
+3. **Multi-LoRA + Multilingual NLI Inference & Pre-Delivery Editorial QA ([`engine/daytona_infer_server.py`](./engine/daytona_infer_server.py)):** Samples `K=6` candidates through vLLM or PEFT (~2-5s warm Standard 9B; ~3-10s warm Pro 35B) and scores them with `cross-encoder/nli-deberta-v3-small` (EN) or `MoritzLaurer/mDeBERTa-v3-base-mnli-xnli` (FR/DE/ES/JA/multilingual) plus exact anchor, polarity, and `sentence_audit` checks. Edits go through `/revise` (`revise_in_voice`) using instant `$0` edge `atomic` micro-patches (1-4 words + slop/filler deletion via `replace: ""`), `delete_sentences` (including batch `drafts`), or targeted `reroll_span` regeneration from positive `replacement_facts` so no RLHF chat model ever rewrites whole clauses or sentences.
 
 ### Prosode V2 Verified H200 Bakeoff (vs. V1)
 
-In our blind multi-detector H200 bakeoff comparing V2 Pure-User 9B + Cloud Voice Playbook against V1 9B across unseen 2026 prompts:
-- **Blind Voice Authenticity:** `5.95 -> 6.81` (**+0.86**)
+In our blind multi-detector H200 bakeoff comparing V2 Pure-User 9B + Cloud Style Playbook against V1 9B across unseen 2026 prompts:
+- **Blind Style Authenticity:** `5.95 -> 6.81` (**+0.86**)
 - **Blind Structure:** `5.75 -> 6.55` (**+0.80**)
 - **Blind Overall:** `6.81 -> 7.41` (**+0.60**)
 - **Slop Tells:** `0.40 -> 0.10` (**4x fewer slop tells**)
 - **Anchor Recall / Zero Hallucination:** **99.3% anchor recall**, **100.0% zero hallucination**
 - **Training Loop Speed:** **38.7s** vs. **144.4s** (**3.7x faster**, ~45-60s GPU training across corpus sizes)
 
-### 5 Universal Pre-RLHF Agent Guardrails
+### Framing Locks & Zero-Fluff Agent Guardrails
 
 When calling `draft_in_voice` from Claude Code, Codex, Cursor, Gemini CLI, or custom scripts (after loading `get_voice_playbook`):
-1. **Pass choppy 5-12 word telegraphic fragments in `notes`** (never pre-written full sentences, which cause verbatim echoing).
-2. **Include an explicit subject (`I`, `you`, `they`, `@handle`, or exact name) on every bullet** so POV never flips.
-3. **Define unfamiliar product/brand names or jargon in `glossary`** (e.g. `{"Pangram": "an AI text detector"}`).
-4. **Keep formats strictly separate per voice** (e.g. X replies separate from standalone X posts; Reddit comments separate from long essays).
-5. **Pass `return_candidates: 2+` (`4` for non-English) and inspect `faithfulness.issues` / `dropped_bullets` before showing the user** (pick an alternate candidate or patch with `revise_in_voice` `atomic`/`delete_sentences`/`reroll_span`).
+1. **Pass naked choppy 5-12 word telegraphic fragments in `notes`** (`target_words` ~1.0x-1.4x total note words on Standard 9B). Strip meta-intros/outros (`"Note:"`, `"Here's the thing:"`), unprompted colons/semicolons, and AI contrast templates (`"It's not X, it's Y"`). Pass `source_text` only when translating an existing draft 1-to-1.
+2. **Lock framing explicitly instead of stuffing instructions into `notes`:** Use `person` (`auto|I|we|none`), `audience` (`auto|public|direct|team` or short readership string), `tense` (`auto|past|present|future`), `goal` (<=200 chars), `register` (`auto|casual|plain|technical|formal`), `no_anecdotes`, `strict`, `sentence_audit`, `protected_spans`, `banned_strings`, and `avoid`. Include an explicit subject (`I`, `you`, `they`, `@handle`, or exact name) on every bullet.
+3. **Define unfamiliar product/brand names or jargon in `glossary`** (e.g. `{"Pangram": "an AI text detector"}`) and keep markdown tables, fenced code blocks, and headings verbatim in your orchestrator (Prosode renders prose sections only).
+4. **Keep formats strictly separate per writing style** (e.g. X replies separate from standalone X posts; Reddit comments separate from long essays).
+5. **Pass `return_candidates: 2-4` (4 for non-English) and run Pre-Delivery Editorial QA before showing the user:** Inspect every sentence against the facts plus `faithfulness.issues`, `warnings`, `sentence_audit`, and `unsupported_sentences`. Use `$0` edge `revise_in_voice(mode="atomic")` (1-4 word micro-patches + slop/filler deletion via `replace: ""`) or `delete_sentences`, and `mode="reroll_span"` with positive `replacement_facts` for whole clauses or sentences.
 
 ## Test It on Pangram Yourself (10 Seconds)
 
@@ -129,17 +131,17 @@ These two changes fix the problem. You get something that sounds human. A small 
 
 Full numbers and the verbatim 274-word output scored **100% Human Written** on Pangram 4.1 (`slop-score = 1.2`, 0 edits) live in [`benchmarks/README.md`](./benchmarks/README.md) and [`benchmarks/clear_essay_pangram_4_1.txt`](./benchmarks/clear_essay_pangram_4_1.txt).
 
-**Live Tools & Reports:** [Interactive Benchmarks](https://prosode.dev/benchmarks) | [Free Browser Slop Checker](https://prosode.dev/tools/slop-checker) | [Prompt vs. Fine-Tune Calculator](https://prosode.dev/tools/prompt-vs-finetune-calculator) | [Hugging Face Dataset](https://huggingface.co/datasets/polonuim210/prosode-pre-rlhf-voice-lora-eval)
+**Live Tools & Reports:** [Interactive Benchmarks](https://prosode.dev/benchmarks) | [Free Browser Slop Checker](https://prosode.dev/tools/slop-checker) | [prosode-slop OSS CLI & Linter](https://github.com/jordan-gibbs/prosode-slop) (`npx prosode-slop` / `pip install prosode-slop`) | [Prompt vs. Fine-Tune Calculator](https://prosode.dev/tools/prompt-vs-finetune-calculator) | [Hugging Face Dataset](https://huggingface.co/datasets/polonuim210/prosode-pre-rlhf-voice-lora-eval)
 
 ## Self-Hosting
 
-Requires Python 3.10+ and a CUDA GPU (24GB+ VRAM recommended for `Qwen/Qwen3.5-9B-Base` bf16 training and serving).
+Requires Python 3.10+ and a CUDA GPU (24GB+ VRAM recommended for `Qwen/Qwen3.5-9B-Base` bf16 training and serving; `Qwen/Qwen3.5-35B-A3B` supported for Pro 35B).
 
 ```bash
 git clone https://github.com/jordan-gibbs/prosode.git
 cd prosode
 pip install -r engine/requirements.txt
-pytest engine/test_backend.py engine/test_v2_engine_local.py -v
+pytest engine/test_backend.py engine/test_v2_engine_local.py engine/test_craft_and_reroll.py engine/test_eu_cleanroom.py -v
 
 # Clean samples, train a V2 pure-user LoRA + Playbook, inspect Playbook, and serve locally
 python engine/prosode_cli.py clean samples.jsonl
@@ -181,16 +183,19 @@ Make the 4-bit base once with llama.cpp's `convert_hf_to_gguf.py`, then `llama-q
 
 The full stack is MIT open source so you can audit every file or self-host on your own CUDA GPU.
 
-If you want your coding agent writing in your style in 3 minutes, without provisioning an H100 or H200, [prosode.dev](https://prosode.dev) runs the exact same pipeline as a managed service.
+If you want your coding agent writing in your style in 3 minutes without provisioning a GPU, [prosode.dev](https://prosode.dev) runs the exact same pipeline as a managed service over Browser OAuth 2.1 MCP:
 
-Your first writing-style model fine-tune is free, with a free Gen-2 polish retrain. Additional writing-style models cost $10 flat. Inference is $1.20 per 1M input tokens and $4.50 per 1M output tokens over Browser OAuth 2.1 MCP.
+- **First Standard (9B) writing style fine-tune:** Free (+ `$3` starter drafting credits, no card required, + 1 free Gen-2 polish retrain).
+- **Every `$10` extra writing style:** Automatically trains BOTH **Standard 9B** (`Qwen/Qwen3.5-9B-Base`) and **Prosode Pro 35B Thinking** (`Qwen/Qwen3.5-35B-A3B` FP8) under ONE slug, plus 1 free Gen-2 retrain for both engines.
+- **Upgrading existing styles to Pro:** Call `enable_pro_voice` (`$0` free on existing pre-launch styles; `$10` flat on post-launch free styles) with zero downtime on Standard 9B.
+- **Pay-as-you-go drafting usage (32k context):** Standard 9B at **$3.00 / $10.00** per 1M input/output tokens; Prosode Pro 35B Thinking at **$6.00 / $20.00** per 1M input/output tokens; `$0` for edge `atomic` / `delete_sentences` revisions.
 
 ```text
 prosode/
-├── SKILL.md, AGENTS.md, CLAUDE.md, llms.txt   # Agent-driven setup instructions
-├── engine/                                    # Cleanroom, LoRA trainer, vLLM/PEFT + NLI server, CLI, tests
+├── SKILL.md, AGENTS.md, CLAUDE.md, llms.txt   # Agent-driven setup & v0.6.0 drafting rules
+├── engine/                                    # Cleanroom, Dual-Engine trainer, vLLM/PEFT/llama.cpp + NLI server, CLI, tests
 ├── mcp/                                       # Zero-dependency local stdio MCP bridge & client configs
-├── server/                                    # Cloudflare Worker API, OAuth 2.1 MCP, D1 migrations, Studio UI
+├── server/                                    # Cloudflare Worker API, OAuth 2.1 MCP, D1 migrations, Studio UI, 6 Node test suites
 └── benchmarks/                                # Detector evaluations & verbatim Pangram 4.1 essay
 ```
 

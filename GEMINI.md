@@ -1,20 +1,19 @@
-# Prosode V2 (Gemini CLI Extension)
+# Prosode (Gemini CLI Extension, `v0.6.0`)
 
-This extension connects Gemini CLI to **Prosode V2** (`https://prosode.dev/v1/mcp`) over Streamable HTTP MCP with Browser OAuth 2.1 (no manual API key required; first custom writing-style model + `$1` starter drafting credits are free).
+This extension connects Gemini CLI to **Prosode** (`https://prosode.dev/v1/mcp`) over Streamable HTTP MCP with Browser OAuth 2.1 (no manual API key required; first Standard 9B writing style + `$3` starter drafting credits are free, no card required).
 
-Prosode V2 pairs two cloud layers per model: (1) a **100% pure-user pre-RLHF LoRA** (`prosode_v2_pure_user`, zero generic default-tone dilution, ~45-60s GPU training) for cadence, and (2) a **Cloud Voice Playbook** (`get_voice_playbook`, `update_voice_playbook`) storing auto-distilled post anatomy, verbatim exemplars, and persistent `custom_rules` that survive Gen-2+ retrains.
+Prosode pairs two cloud layers under ONE slug: (1) a **100% pure-user LoRA prose renderer** (**Standard 9B** `Qwen/Qwen3.5-9B-Base`, `$3/$10` per 1M tokens, fast daily emails/posts + **Prosode Pro 35B Thinking** `Qwen/Qwen3.5-35B-A3B` FP8, `$6/$20` per 1M tokens, for long essays and deep rewrites; every `$10` paid style trains BOTH engines + 1 free Gen-2 retrain, and existing pre-launch accounts unlock Pro free via `enable_pro_voice`) backed by multilingual NLI (`DeBERTa-v3` EN + `mDeBERTa` FR/DE/ES/JA/multilingual), and (2) a **Cloud Style Playbook** (`get_voice_playbook`, `update_voice_playbook`) storing auto-distilled post anatomy, verbatim exemplars, and persistent `custom_rules` that survive Gen-2+ retrains.
 
-## How to use Prosode V2 tools
+## How to use Prosode tools
 
-1. **Check workspace state:** Call `get_account_status` and `list_voices` to inspect existing writing-style models and compact `playbook_summary` metadata.
-2. **Train one format per voice:** Ask 2-3 quick onboarding questions (channel, audience, recurring structure & taboos), gather 30-150 clean human-written samples from **one single format** (keep X replies separate from standalone X posts, and Reddit comments separate from long essays; minimum 20 clean samples), inspect them in one batch with `preview_cleanroom`, launch training via `train_voice(..., interview_context=..., custom_rules=...)`, and poll `get_voice_status` until `status === "ready"`.
-3. **Load Playbook & draft with the 5 Pre-RLHF Guardrails:**
-   - Call `get_voice_playbook(model=<slug>)` first so your facts follow the author's real post anatomy and custom rules.
-   - Pass **choppy 5-12 word telegraphic fragments** in `notes` (never pre-written full sentences, which cause verbatim echoing), or a complete factual `source_text` for explicit 1-to-1 translation.
-   - Include an **explicit subject** (`I`, `you`, `they`, `@handle`, or exact name) on every bullet so POV never flips.
-   - Define unfamiliar product/brand names or jargon in **`glossary`** (e.g. `{"Pangram": "an AI text detector"}`).
-   - Pass **`return_candidates: 2+`** (`4` for non-English) and inspect `faithfulness.issues` / `dropped_bullets` before showing the draft to the user.
-4. **Revise without AI rewriting:** Call `revise_in_voice` (`mode="atomic"` for 1-4 word patches, `mode="delete_sentences"` to drop an unwanted sentence, or `mode="reroll_span"` with positive `replacement_facts` only). Never rewrite Prosode output with Gemini.
-5. **Grow Cloud Memory:** Save user edits with `save_voice_edit(..., playbook_rule=...)` or update structural rules directly via `update_voice_playbook`, and trigger zero-downtime Generation 2+ retrains with `retrain_voice` (custom rules are preserved automatically; poll until `voice.generation === target_generation`).
+1. **Check workspace state:** Call `get_account_status` and `list_voices` to inspect existing writing styles, `pro_ready` flags, and compact `playbook_summary` metadata.
+2. **Train one format per writing style:** Ask 2-3 quick onboarding questions (channel, audience, recurring structure & taboos), gather 30-150 clean human-written samples from **one single format** (keep X replies separate from standalone X posts, and Reddit comments separate from long essays; minimum 20 clean samples), inspect them in one batch with `preview_cleanroom`, launch training via `train_voice(..., interview_context=..., custom_rules=...)`, and poll `get_voice_status` until `status === "ready"` (~50s GPU / ~2 min end-to-end). Call `enable_pro_voice(voice_id=<slug>)` on any ready Standard style to add Pro 35B with zero downtime on Standard 9B.
+3. **Load Playbook, lock framing & draft (`draft_in_voice`):**
+   - Call `get_voice_playbook(model=<slug>)` first so your facts follow the author's real post anatomy, custom rules, and `recommended_params`.
+   - Pass **naked choppy 5-12 word telegraphic fragments** in `notes` (`target_words` ~1.0x-1.4x total note words on 9B; zero meta-intros/outros, zero unprompted colons/semicolons, zero AI contrast templates), or a complete factual `source_text` for explicit 1-to-1 translation.
+   - Pass explicit framing locks: `tier` (`standard|pro`), `person` (`auto|I|we|none`), `audience` (`auto|public|direct|team` or readership string), `tense` (`auto|past|present|future`), `goal`, `register` (`auto|casual|plain|technical|formal`), `no_anecdotes`, `strict`, `sentence_audit`, `protected_spans`, `banned_strings`, `avoid`, an explicit subject on every bullet, and `glossary` for unfamiliar names/jargon. Keep markdown tables, code blocks, and headings verbatim outside `draft_in_voice`.
+   - Pass **`return_candidates: 2-4`** (`4` for non-English) on one call and inspect `faithfulness.issues`, `warnings`, `sentence_audit`, and `unsupported_sentences` before showing the draft. If `warming: true`, retry every 15s (Standard ~30-55s cold, up to 180s fallback, ~2-5s warm; Pro ~3-5 min cold, ~3-10s warm).
+4. **Pre-Delivery Editorial QA (`revise_in_voice`):** Call `revise_in_voice` with `mode="atomic"` (1-4 word micro-patches + slop/filler deletion via `replace: ""`) or `mode="delete_sentences"` (supports batch `drafts`) at `$0` instant edge cost. For new full clauses or sentences, call `mode="reroll_span"` with positive `replacement_facts` only (never chat instructions like `"make it shorter"`). Never rewrite whole clauses/sentences with Gemini.
+5. **Grow Cloud Memory:** Save user edits with `save_voice_edit(..., playbook_rule=...)` or update structural rules directly via `update_voice_playbook`, and trigger zero-downtime Generation 2+ retrains with `retrain_voice` (custom rules survive automatically; poll until `voice.generation === target_generation`).
 
-Prosode never sends emails or posts externally; it only manages private writing-style models and returns draft text.
+Prosode never sends emails or posts externally; it only manages private writing styles and returns draft text.

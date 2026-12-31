@@ -4,10 +4,15 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Prosode - Authorize Agent</title>
-  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='2' y='14' width='4' height='12' rx='1' fill='%23111210'/%3E%3Crect x='10' y='4' width='4' height='22' rx='1' fill='%23111210'/%3E%3Crect x='18' y='10' width='4' height='8' rx='1' fill='%230B5E42'/%3E%3Crect x='26' y='12' width='4' height='14' rx='1' fill='%23111210'/%3E%3C/svg%3E" />
+  <meta name="robots" content="noindex, nofollow" />
+  <link rel="icon" href="/favicon.ico" sizes="any" />
+  <link rel="icon" type="image/svg+xml" href="/brand/logo.svg" />
+  <link rel="icon" type="image/png" sizes="48x48" href="/favicon-48x48.png" />
+  <link rel="icon" type="image/png" sizes="96x96" href="/favicon-96x96.png" />
+  <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=Inter:wght@400;500;600&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;0,6..72,600;1,6..72,400&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400&family=IBM+Plex+Sans:wght@400;500&family=Instrument+Sans:wght@600&display=swap" rel="stylesheet" />
   <style>
     :root {
       color-scheme: light;
@@ -28,12 +33,12 @@
       --danger-soft: #FCEEEB;
       --danger-border: #E7B8AF;
       --shadow-card: 0 8px 28px rgba(20, 20, 19, 0.045);
-      --font-serif: 'Newsreader', Georgia, serif;
-      --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+      --font-display: 'Instrument Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+      --font-sans: 'IBM Plex Sans', -apple-system, BlinkMacSystemFont, sans-serif;
       --font-mono: 'IBM Plex Mono', ui-monospace, SFMono-Regular, monospace;
       --radius-sm: 8px;
       --radius-md: 14px;
-      --container-max: 480px;
+      --container-max: 520px;
     }
 
     .dark {
@@ -58,9 +63,6 @@
       background-repeat: repeat;
       background-size: 512px 512px;
       color: var(--ink);
-      font-family: var(--font-sans);
-      font-size: 14.5px;
-      line-height: 1.55;
       -webkit-font-smoothing: antialiased;
       display: flex;
       flex-direction: column;
@@ -82,11 +84,20 @@
 
     .brand-bar {
       width: 100%;
-      max-width: 480px;
+      max-width: var(--container-max);
       display: flex;
       align-items: center;
       justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
       margin-bottom: 18px;
+    }
+
+    .brand-bar-right {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
     }
 
     .brand {
@@ -95,15 +106,14 @@
       gap: 9px;
       text-decoration: none;
       color: var(--ink);
-      font-family: var(--font-serif);
-      font-size: 22px;
-      font-weight: 500;
       letter-spacing: -0.02em;
     }
 
     .brand-pill {
-      font-family: var(--font-mono);
-      font-size: 11px;
+      font-family: var(--t5-font);
+      font-size: var(--t5-size);
+      font-weight: var(--t5-weight);
+      line-height: var(--t5-lh);
       color: var(--ink-muted);
       background: var(--surface);
       border: 1px solid var(--border);
@@ -149,8 +159,10 @@
       display: inline-flex;
       align-items: center;
       gap: 6px;
-      font-family: var(--font-mono);
-      font-size: 11.5px;
+      font-family: var(--t5-font);
+      font-size: var(--t5-size);
+      font-weight: var(--t5-weight);
+      line-height: var(--t5-lh);
       letter-spacing: 0.02em;
       color: var(--accent);
       background: var(--accent-soft);
@@ -161,19 +173,13 @@
     }
 
     h1 {
-      margin: 0 0 8px;
-      font-family: var(--font-serif);
-      font-size: 28px;
-      font-weight: 500;
-      line-height: 1.2;
-      letter-spacing: -0.02em;
+      margin: 0 0 10px;
       color: var(--ink);
     }
 
     .lead {
       margin: 0 0 20px;
       color: var(--ink-secondary);
-      font-size: 14.5px;
     }
 
     .client-meta {
@@ -187,20 +193,20 @@
       background: var(--surface-subtle);
       border: 1px solid var(--border);
       margin-bottom: 18px;
-      font-size: 12.5px;
+      font-family: var(--t5-font);
+      font-size: var(--t5-size);
+      font-weight: var(--t5-weight);
+      line-height: var(--t5-lh);
       color: var(--ink-muted);
-    }
-
-    .mono {
-      font-family: var(--font-mono);
     }
 
     .perm-heading {
       margin: 0 0 10px;
-      font-size: 12px;
-      font-weight: 600;
-      text-transform: uppercase;
-      letter-spacing: 0.05em;
+      font-family: var(--t5-font);
+      font-size: var(--t5-size);
+      font-weight: var(--t5-weight);
+      line-height: var(--t5-lh);
+      letter-spacing: 0.02em;
       color: var(--ink-muted);
     }
 
@@ -217,7 +223,6 @@
       display: flex;
       align-items: flex-start;
       gap: 10px;
-      font-size: 14px;
       color: var(--ink);
     }
 
@@ -225,7 +230,7 @@
       flex: 0 0 auto;
       width: 20px;
       height: 20px;
-      margin-top: 1px;
+      margin-top: 2px;
       border-radius: 50%;
       background: var(--accent-soft);
       color: var(--accent);
@@ -236,7 +241,10 @@
 
     .perm-sub {
       display: block;
-      font-size: 12.5px;
+      font-family: var(--t4-font);
+      font-size: var(--t4-size);
+      font-weight: var(--t4-weight);
+      line-height: var(--t4-lh);
       color: var(--ink-muted);
       margin-top: 1px;
     }
@@ -254,14 +262,19 @@
     }
 
     .account-label {
-      font-size: 12px;
+      font-family: var(--t5-font);
+      font-size: var(--t5-size);
+      font-weight: var(--t5-weight);
+      line-height: var(--t5-lh);
       color: var(--ink-muted);
       display: block;
     }
 
     .account-email {
-      font-size: 14px;
-      font-weight: 500;
+      font-family: var(--t3-font);
+      font-size: var(--t3-size);
+      font-weight: var(--t3-weight);
+      line-height: var(--t3-lh);
       color: var(--ink);
       word-break: break-all;
     }
@@ -271,8 +284,6 @@
       border: none;
       padding: 0;
       color: var(--ink-muted);
-      font-family: var(--font-sans);
-      font-size: 12.5px;
       text-decoration: underline;
       cursor: pointer;
       white-space: nowrap;
@@ -305,13 +316,18 @@
       border: 1px solid var(--ink);
       background: var(--ink);
       color: var(--ink-inverse);
-      font-family: var(--font-sans);
-      font-size: 14px;
-      font-weight: 500;
       cursor: pointer;
       text-decoration: none;
       transition: background-color 140ms ease, border-color 140ms ease, opacity 140ms ease, transform 100ms ease;
+      flex: 0 0 auto;
+    }
+
+    .actions-row .btn {
       flex: 1 1 150px;
+    }
+
+    .actions > .btn {
+      width: 100%;
     }
 
     .btn-accent {
@@ -366,7 +382,6 @@
     .notice {
       padding: 11px 13px;
       border-radius: var(--radius-sm);
-      font-size: 13.5px;
       margin-bottom: 16px;
     }
 
@@ -378,10 +393,12 @@
 
     .footer-note {
       margin: 18px 0 0;
-      font-size: 12px;
+      font-family: var(--t5-font);
+      font-size: var(--t5-size);
+      font-weight: var(--t5-weight);
+      line-height: var(--t5-lh);
       color: var(--ink-muted);
       text-align: center;
-      line-height: 1.5;
     }
 
     .footer-note a {
@@ -389,11 +406,13 @@
       text-decoration: underline;
     }
   </style>
+  <link rel="stylesheet" href="/assets/paper-theme.css?v=3" />
+  <script src="/assets/i18n-app.js"></script>
 </head>
-<body>
+<body data-i18n-title="page.oauth_title">
   <div class="shell">
     <header class="brand-bar">
-      <a class="brand" href="/">
+      <a class="brand" href="/" data-i18n-href-home="1">
         <svg width="20" height="20" viewBox="0 0 32 32" fill="none" aria-hidden="true">
           <rect x="2" y="14" width="4" height="12" rx="1" fill="currentColor" />
           <rect x="10" y="4" width="4" height="22" rx="1" fill="currentColor" />
@@ -402,41 +421,44 @@
         </svg>
         <span>prosode</span>
       </a>
-      <span class="brand-pill">MCP OAuth 2.1</span>
+      <div class="brand-bar-right">
+        <div data-i18n-switcher="oauth"></div>
+        <span class="brand-pill">MCP OAuth 2.1</span>
+      </div>
     </header>
 
     <main class="container card">
       <!-- Zero-flash initial loading screen while Clerk verifies session -->
       <section id="loadingState" class="loading-panel" aria-live="polite">
         <div class="spinner" aria-hidden="true"></div>
-        <div style="font-weight: 500; color: var(--ink);">Checking your Prosode session...</div>
-        <div style="font-size: 13px; color: var(--ink-muted);">Verifying agent connection details</div>
+        <div class="t3" style="color: var(--ink);" data-i18n="oauth.loading_title">Checking your Prosode session...</div>
+        <div class="t5" style="color: var(--ink-muted);" data-i18n="oauth.loading_sub">Verifying agent connection details</div>
       </section>
 
       <!-- Fatal request / configuration error state -->
       <section id="errorState" class="hidden">
-        <span class="eyebrow" style="color: var(--danger); background: var(--danger-soft); border-color: var(--danger-border);">Authorization Error</span>
-        <h1>Unable to authorize agent</h1>
-        <p class="lead" id="errorDetail">This authorization link is missing required OAuth parameters or has expired.</p>
+        <span class="eyebrow" style="color: var(--danger); background: var(--danger-soft); border-color: var(--danger-border);" data-i18n="oauth.error_eyebrow">Authorization Error</span>
+        <h1 data-i18n="oauth.error_title">Unable to authorize agent</h1>
+        <p class="lead" id="errorDetail" data-i18n="oauth.error_default">This authorization link is missing required OAuth parameters or has expired.</p>
         <div class="actions-row">
-          <a class="btn btn-accent" href="/app">Open Prosode Workspace</a>
+          <a class="btn btn-accent" href="/app" data-i18n-href-app="1" data-i18n="oauth.open_workspace">Open Prosode Workspace</a>
         </div>
       </section>
 
       <!-- Main consent card (shown once Clerk + client lookup finish) -->
       <section id="consentState" class="hidden">
-        <span class="eyebrow">Connect coding agent</span>
-        <h1>Authorize <span id="clientNameHeading">MCP Agent</span></h1>
-        <p class="lead">
+        <span class="eyebrow" data-i18n="oauth.eyebrow">Connect your agent</span>
+        <h1 data-i18n-tpl="oauth.heading_tpl" data-i18n-slot-id="clientNameHeading" data-i18n-slot-token="{client}">Authorize <span id="clientNameHeading">MCP Agent</span></h1>
+        <p class="lead" data-i18n-tpl="oauth.lead_tpl" data-i18n-slot-id="clientNameInline" data-i18n-slot-token="{client}">
           <strong id="clientNameInline">MCP Agent</strong> is requesting access to your Prosode workspace over Streamable HTTP MCP.
         </p>
 
         <div class="client-meta">
-          <span>Client: <code class="mono" id="clientIdDisplay"></code></span>
+          <span><span data-i18n="oauth.client_prefix">Client:</span> <code class="mono" id="clientIdDisplay"></code></span>
           <span id="redirectHostDisplay"></span>
         </div>
 
-        <p class="perm-heading">Requested permissions</p>
+        <p class="perm-heading" data-i18n="oauth.perm_heading">Requested permissions</p>
         <ul class="perm-list">
           <li>
             <span class="perm-icon" aria-hidden="true">
@@ -445,8 +467,8 @@
               </svg>
             </span>
             <span>
-              <strong>Train &amp; polish custom voices</strong>
-              <span class="perm-sub">Run cleanroom checks, train new channel models, and update voice descriptions.</span>
+              <strong data-i18n="oauth.perm_1_title">Train &amp; polish private writing styles</strong>
+              <span class="perm-sub" data-i18n="oauth.perm_1_sub">Run cleanroom checks and train separate models per realm of speech (emails, posts, Slack messages, memos, and more).</span>
             </span>
           </li>
           <li>
@@ -456,8 +478,8 @@
               </svg>
             </span>
             <span>
-              <strong>Draft 1-to-1 in your voices</strong>
-              <span class="perm-sub">Translate source drafts into your cadence with anchor-recall safeguards.</span>
+              <strong data-i18n="oauth.perm_2_title">Draft 1-to-1 in your writing styles</strong>
+              <span class="perm-sub" data-i18n="oauth.perm_2_sub">Render drafts in your real cadence while keeping every fact, number, and link intact.</span>
             </span>
           </li>
           <li>
@@ -467,8 +489,8 @@
               </svg>
             </span>
             <span>
-              <strong>Save cloud edits &amp; Gen-2 retrains</strong>
-              <span class="perm-sub">Capture draft corrections and run your 1 free Generation-2 polish retrain per voice.</span>
+              <strong data-i18n="oauth.perm_3_title">Save cloud edits &amp; Gen-2 retrains</strong>
+              <span class="perm-sub" data-i18n="oauth.perm_3_sub">Capture draft corrections and run your 1 free Generation-2 polish retrain per writing style model.</span>
             </span>
           </li>
         </ul>
@@ -479,13 +501,13 @@
         <div id="signedOutBox" class="hidden">
           <div class="actions">
             <div class="actions-row">
-              <button class="btn btn-accent" id="signUpBtn" type="button">Create account</button>
-              <button class="btn btn-ghost" id="signInBtn" type="button">Sign in</button>
+              <button class="btn btn-accent" id="signUpBtn" type="button" data-i18n="oauth.create_account">Create account</button>
+              <button class="btn btn-ghost" id="signInBtn" type="button" data-i18n="oauth.sign_in">Sign in</button>
             </div>
-            <button class="btn btn-ghost" id="denySignedOutBtn" type="button">Cancel &amp; deny</button>
+            <button class="btn btn-ghost" id="denySignedOutBtn" type="button" data-i18n="oauth.cancel_deny">Cancel &amp; deny</button>
           </div>
-          <p class="footer-note">
-            New accounts include 1 free custom voice fine-tune, 1 free Gen-2 polish retrain per voice, and $1.00 in starter drafting credits.
+          <p class="footer-note" data-i18n="oauth.signed_out_note">
+            New accounts include your first model fine-tune free and 1 free Gen-2 quality retrain per style.
           </p>
         </div>
 
@@ -493,17 +515,17 @@
         <div id="signedInBox" class="hidden">
           <div class="account-strip">
             <div>
-              <span class="account-label">Signed in as</span>
+              <span class="account-label" data-i18n="oauth.signed_in_as">Signed in as</span>
               <span class="account-email" id="signedInEmail">Loading...</span>
             </div>
-            <button class="link-btn" id="switchAccountBtn" type="button">Switch account</button>
+            <button class="link-btn" id="switchAccountBtn" type="button" data-i18n="oauth.switch_account">Switch account</button>
           </div>
           <div class="actions-row">
-            <button class="btn btn-accent" id="approveBtn" type="button">Approve &amp; connect agent</button>
-            <button class="btn btn-ghost" id="denyBtn" type="button">Deny</button>
+            <button class="btn btn-accent" id="approveBtn" type="button" data-i18n="oauth.approve_btn">Approve &amp; connect agent</button>
+            <button class="btn btn-ghost" id="denyBtn" type="button" data-i18n="oauth.deny_btn">Deny</button>
           </div>
           <p class="footer-note">
-            You can revoke this agent connection anytime from <a href="/app">Prosode Workspace</a>.
+            <span data-i18n="oauth.revoke_note_prefix">You can revoke this agent connection anytime from</span> <a href="/app" data-i18n-href-app="1" data-i18n="oauth.workspace_name">Prosode Workspace</a>.
           </p>
         </div>
       </section>
@@ -512,6 +534,10 @@
 
   <script>
     const $ = (id) => document.getElementById(id);
+    const t = (key, fallback) =>
+      window.ProsodeI18n && typeof window.ProsodeI18n.t === "function"
+        ? window.ProsodeI18n.t(key, fallback)
+        : fallback;
 
     const qs = new URLSearchParams(window.location.search);
     const oauthParams = {
@@ -525,7 +551,54 @@
       resource: qs.get("resource") || "",
     };
 
+    const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]", "::1"]);
+
+    /**
+     * RFC 8252 Section 7.3 loopback redirect URI matching (mirrors prosode-site/src/oauth.js:426):
+     * Exact match always succeeds; additionally, for registered `http://` loopback URIs
+     * (`localhost`, `127.0.0.1`, `[::1]`), allow any ephemeral loopback port when scheme,
+     * host, pathname, and search match (required by Codex CLI and Claude Code CIMD).
+     */
+    function matchesRegisteredRedirectUri(registeredUris, requestedUri) {
+      if (!requestedUri || !Array.isArray(registeredUris) || registeredUris.length === 0) {
+        return false;
+      }
+      if (registeredUris.includes(requestedUri)) {
+        return true;
+      }
+      let reqUrl;
+      try {
+        reqUrl = new URL(requestedUri);
+      } catch {
+        return false;
+      }
+      if (reqUrl.protocol !== "http:" || !LOOPBACK_HOSTS.has(reqUrl.hostname.toLowerCase())) {
+        return false;
+      }
+      for (const reg of registeredUris) {
+        let regUrl;
+        try {
+          regUrl = new URL(reg);
+        } catch {
+          continue;
+        }
+        if (regUrl.protocol !== "http:") continue;
+        if (!LOOPBACK_HOSTS.has(regUrl.hostname.toLowerCase())) continue;
+        if (
+          regUrl.hostname.toLowerCase() === reqUrl.hostname.toLowerCase() &&
+          regUrl.pathname === reqUrl.pathname &&
+          regUrl.search === reqUrl.search &&
+          !regUrl.hash &&
+          !reqUrl.hash
+        ) {
+          return true;
+        }
+      }
+      return false;
+    }
+
     let clerkInstance = null;
+    let lastFatalErrorKey = null;
 
     function loadExternalScript(src, attrs = {}) {
       return new Promise((resolve) => {
@@ -560,10 +633,11 @@
       }
     }
 
-    function showFatalError(msg) {
+    function showFatalError(msg, i18nKey = null) {
+      lastFatalErrorKey = i18nKey;
       $("loadingState").classList.add("hidden");
       $("consentState").classList.add("hidden");
-      $("errorDetail").textContent = msg;
+      $("errorDetail").textContent = i18nKey ? t(i18nKey, msg) : msg;
       $("errorState").classList.remove("hidden");
     }
 
@@ -580,15 +654,16 @@
     function formatRedirectDisplay(uri) {
       try {
         const u = new URL(uri);
-        return "Redirect: " + (u.host || u.protocol.replace(/:$/, ""));
+        return t("oauth.redirect_prefix", "Redirect:") + " " + (u.host || u.protocol.replace(/:$/, ""));
       } catch {
         return "";
       }
     }
 
     function redirectDeny() {
+      const fallbackApp = window.ProsodeI18n ? window.ProsodeI18n.getAppPath() : "/app";
       if (!oauthParams.redirect_uri) {
-        window.location.href = "/app";
+        window.location.href = fallbackApp;
         return;
       }
       try {
@@ -600,7 +675,7 @@
         }
         window.location.href = target.toString();
       } catch {
-        window.location.href = "/app";
+        window.location.href = fallbackApp;
       }
     }
 
@@ -621,7 +696,22 @@
       }
     }
 
+    if (window.ProsodeI18n && typeof window.ProsodeI18n.onChange === "function") {
+      window.ProsodeI18n.onChange(() => {
+        if (oauthParams.redirect_uri) {
+          $("redirectHostDisplay").textContent = formatRedirectDisplay(oauthParams.redirect_uri);
+        }
+        if (lastFatalErrorKey) {
+          $("errorDetail").textContent = t(lastFatalErrorKey, $("errorDetail").textContent);
+        }
+      });
+    }
+
     async function boot() {
+      if (window.ProsodeI18n && window.ProsodeI18n.ready) {
+        await window.ProsodeI18n.ready;
+      }
+
       if (
         oauthParams.response_type !== "code" ||
         !oauthParams.client_id ||
@@ -629,7 +719,10 @@
         !oauthParams.code_challenge ||
         oauthParams.code_challenge_method !== "S256"
       ) {
-        showFatalError("Missing or invalid OAuth 2.1 PKCE parameters. Restart the connection from your MCP client.");
+        showFatalError(
+          "Missing or invalid OAuth 2.1 PKCE parameters. Restart the connection from your MCP client.",
+          "oauth.err_missing_params"
+        );
         return;
       }
 
@@ -641,13 +734,19 @@
       ]);
 
       if (!clientRes || !clientRes.ok || !clientRes.client) {
-        showFatalError("This OAuth client is not registered. Ask your MCP client to re-register and try again.");
+        showFatalError(
+          "This OAuth client is not registered. Ask your MCP client to re-register and try again.",
+          "oauth.err_unregistered"
+        );
         return;
       }
 
       const client = clientRes.client;
-      if (!Array.isArray(client.redirect_uris) || !client.redirect_uris.includes(oauthParams.redirect_uri)) {
-        showFatalError("The requested redirect URI does not match the registered client.");
+      if (!matchesRegisteredRedirectUri(client.redirect_uris, oauthParams.redirect_uri)) {
+        showFatalError(
+          "The requested redirect URI does not match the registered client.",
+          "oauth.err_redirect_mismatch"
+        );
         return;
       }
 
@@ -657,13 +756,19 @@
       $("redirectHostDisplay").textContent = formatRedirectDisplay(oauthParams.redirect_uri);
 
       if (!cfgRes || !cfgRes.clerk_publishable_key) {
-        showFatalError("Prosode authentication is not configured yet. Please try again later.");
+        showFatalError(
+          "Prosode authentication is not configured yet. Please try again later.",
+          "oauth.err_auth_unconfigured"
+        );
         return;
       }
 
       clerkInstance = await initClerk(cfgRes.clerk_publishable_key);
       if (!clerkInstance) {
-        showFatalError("Could not load sign-in right now. Please refresh this page and try again.");
+        showFatalError(
+          "Could not load sign-in right now. Please refresh this page and try again.",
+          "oauth.err_clerk_load"
+        );
         return;
       }
 
@@ -709,7 +814,7 @@
       clearActionError();
       const btn = $("approveBtn");
       btn.disabled = true;
-      btn.textContent = "Connecting agent...";
+      btn.textContent = t("oauth.approving_btn", "Connecting agent...");
 
       try {
         const token = clerkInstance && clerkInstance.session
@@ -717,18 +822,26 @@
           : null;
         if (!token) {
           btn.disabled = false;
-          btn.textContent = "Approve & connect agent";
-          showActionError("Your session expired. Please sign in again.");
+          btn.textContent = t("oauth.approve_btn", "Approve & connect agent");
+          showActionError(t("oauth.err_session_expired", "Your session expired. Please sign in again."));
           renderAuthState();
           return;
         }
 
+        const attrHdr =
+          window.ProsodeI18n && typeof window.ProsodeI18n.getAttributionHeader === "function"
+            ? window.ProsodeI18n.getAttributionHeader()
+            : "";
+        const approveHeaders = {
+          "Content-Type": "application/json",
+          Authorization: "Bearer " + token,
+        };
+        if (attrHdr) {
+          approveHeaders["X-Prosode-Attr"] = attrHdr;
+        }
         const res = await fetch("/api/oauth/approve", {
           method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            Authorization: "Bearer " + token,
-          },
+          headers: approveHeaders,
           body: JSON.stringify({
             client_id: oauthParams.client_id,
             redirect_uri: oauthParams.redirect_uri,
@@ -742,16 +855,34 @@
         const data = await res.json().catch(() => ({}));
         if (!res.ok || !data.ok || !data.redirect_url) {
           btn.disabled = false;
-          btn.textContent = "Approve & connect agent";
-          showActionError(data.error_description || data.error || "Could not approve agent authorization.");
+          btn.textContent = t("oauth.approve_btn", "Approve & connect agent");
+          showActionError(
+            data.error_description ||
+              data.error ||
+              t("oauth.err_approve_failed", "Could not approve agent authorization.")
+          );
           return;
         }
 
+        if (data.user_id) {
+          let fired = false;
+          if (window.ProsodeXPixel) {
+            fired = Boolean(window.ProsodeXPixel.trackSignUp(data.user_id, data.user_created_at)) || fired;
+          }
+          if (window.ProsodeMetaPixel) {
+            fired = Boolean(window.ProsodeMetaPixel.trackSignUp(data.user_id, data.user_created_at)) || fired;
+          }
+          if (fired) {
+            await new Promise((r) => setTimeout(r, 180));
+          }
+        }
         window.location.href = data.redirect_url;
       } catch (err) {
         btn.disabled = false;
-        btn.textContent = "Approve & connect agent";
-        showActionError(err && err.message ? err.message : "Network error while approving request.");
+        btn.textContent = t("oauth.approve_btn", "Approve & connect agent");
+        showActionError(
+          err && err.message ? err.message : t("oauth.err_network", "Network error while approving request.")
+        );
       }
     });
 
